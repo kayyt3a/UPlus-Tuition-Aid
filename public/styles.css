@@ -195,3 +195,16 @@ table{width:100%;border-collapse:collapse;font-size:.9rem}td,th{padding:10px 8px
 .frac .sl{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .mixed{white-space:nowrap}.mixed .frac{margin-left:.08em}
 .bmanage .bact input{margin:0}
+
+/* accounts, families admin */
+.okmsg{color:var(--good);font-size:.88rem;margin:6px 0 0}
+label.check{display:flex;gap:10px;align-items:flex-start;text-transform:none;letter-spacing:0;font-weight:400;font-size:.88rem;color:var(--ink);margin-top:16px}
+label.check input{margin-top:3px;width:18px;height:18px;flex:none}
+a{color:var(--brand-t)}
+.lrowx{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
+.kidrow{padding:6px 0 12px;border-bottom:1px solid var(--line)}
+.panel.danger{border-color:#e9c4c0}.btn.danger,button.btn.danger{background:var(--bad);border-color:var(--bad)}
+.linkbox .lnk{font-family:ui-monospace,Menlo,monospace;font-size:.82rem}
+td.acts{white-space:nowrap}.btn.ghost{padding:4px 6px;text-decoration:underline}
+/* plain document pages (privacy notice) */
+main.doc{max-width:720px}main.doc h2{margin-top:26px}main.doc li{margin:6px 0}main.doc ul{padding-left:20px}

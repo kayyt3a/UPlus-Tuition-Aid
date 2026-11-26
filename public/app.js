@@ -29,6 +29,7 @@ const P = {
   upload: '<path d="M12 16V4M7 9l5-5 5 5M4 20h16"/>',
   import: '<path d="M12 4v12M7 11l5 5 5-5M4 20h16"/>',
   list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/>',
   eraser: '<path d="M4 16l9-9 6 6-6 6H8z"/><path d="M13 19h7"/>',
   undo: '<path d="M4 9h11a5 5 0 010 10h-4"/><path d="M8 5L4 9l4 4"/>',
   trash: '<path d="M5 7h14M10 11v6M14 11v6M7 7l1 13h8l1-13M9 7V4h6v3"/>'
@@ -43,6 +44,7 @@ async function api(path, opts = {}) {
 }
 async function boot() {
   try { CFG = await (await fetch('/api/config')).json(); } catch { CFG = {}; }
+  const rt = /^#reset=([a-f0-9]{20,})$/.exec(location.hash); if (rt) return resetScreen(rt[1]);
   try { ME = await api('/me'); } catch { ME = null; }
   if (!ME) return authScreen();
   const saved = +LS.get('child'); child = ME.children.find(c => c.id === saved) || ME.children[0] || null;
@@ -51,11 +53,11 @@ async function boot() {
 function setNav(active) {
   nav.style.display = ''; const lb = $('#lang'); if (lb) lb.style.display = '';
   if (!ME) { nav.innerHTML = ''; return; }
-  const items = ME.user.role === 'admin' ? [['admin', 'users', t('Families')], ['qbank', 'list', t('Questions')], ['import', 'import', t('Import')]] : [['home', 'home', t('Practice')], ['mine', 'chart', t('Progress')], ['parent', 'users', t('Parents')]];
+  const items = ME.user.role === 'admin' ? [['admin', 'users', t('Families')], ['qbank', 'list', t('Questions')], ['import', 'import', t('Import')], ['account', 'user', t('Account')]] : [['home', 'home', t('Practice')], ['mine', 'chart', t('Progress')], ['parent', 'users', t('Parents')], ['account', 'user', t('Account')]];
   nav.innerHTML = items.map(([k, i, l]) => `<button data-nav="${k}" class="${k === active ? 'on' : ''}">${ico(i)}${l}</button>`).join('') + `<button data-nav="out">${ico('out')}${t('Log out')}</button>`;
 }
 nav.onclick = e => { const k = e.target.closest('[data-nav]')?.dataset.nav; if (!k) return; if (S) clearInterval(S.tick); S = null;
-  ({ home, mine, parent: parentView, admin, qbank, import: importScreen, out: async () => { await api('/logout', { body: {} }); ME = null; authScreen(); } })[k](); };
+  ({ home, mine, parent: parentView, admin, qbank, import: importScreen, account, out: async () => { await api('/logout', { body: {} }); ME = null; authScreen(); } })[k](); };
 $('#lang').onclick = () => { LANG = LANG === 'zh' ? 'en' : 'zh'; LS.set('lang', LANG); applyLang(); if (cur) cur(); };
 applyLang();
 
@@ -69,7 +71,7 @@ const greet = () => { const h = new Date().getHours(); return t(h < 12 ? 'Good m
 const today = () => new Date().toLocaleDateString(LANG === 'zh' ? 'zh-CN' : 'en-AU', { weekday: 'long', day: 'numeric', month: 'long' });
 
 // ---------- auth ----------
-function authScreen(mode = 'login', err = '') {
+function authScreen(mode = 'login', err = '', info = '') {
   cur = () => authScreen(mode, ''); setNav();
   app.innerHTML = `<div class="auth">
   <p class="eyebrow">${t('UPlus Ascend')} · ${t('Student practice portal')}</p><h1>${mode === 'signup' ? t('Create a family account') : t('Sign in')}</h1><div class="rule"></div>
@@ -77,13 +79,71 @@ function authScreen(mode = 'login', err = '') {
   <form id="f">${mode === 'signup' ? `<label>${t('Parent name')}</label><input type="text" name="name" required>` : ''}
   <label>${t('Email')}</label><input type="email" name="email" required autocomplete="username">
   <label>${mode === 'signup' ? t('Password (8+ characters)') : t('Password')}</label><input type="password" name="password" required autocomplete="${mode === 'signup' ? 'new-password' : 'current-password'}">
-  ${mode === 'signup' ? `<label>${t('Family code (provided by UPlus)')}</label><input type="text" name="code" required>` : ''}
-  <div class="err">${esc(err)}</div><button class="btn block" style="margin-top:8px">${mode === 'signup' ? t('Create account') : t('Sign in')}</button></form>
+  ${mode === 'signup' ? `<label>${t('Family code (provided by UPlus)')}</label><input type="text" name="code" required>
+  <label class="check"><input type="checkbox" name="consent" required> <span>${t("I have read the privacy notice and agree to UPlus storing my children's practice results.")} <a href="/privacy.html" target="_blank" rel="noopener">${t('Read the privacy notice')}</a></span></label>` : ''}
+  ${info ? `<div class="okmsg">${esc(info)}</div>` : ''}<div class="err">${esc(err)}</div><button class="btn block" style="margin-top:8px">${mode === 'signup' ? t('Create account') : t('Sign in')}</button></form>
   ${mode === 'login' && CFG.demo ? `<p class="muted" style="margin-top:14px">${t('Demo account: {x}', { x: 'parent@uplus.test / parent123' })}</p>` : ''}
-  <div class="brandfoot">${valuesHtml()}</div></div>`;
+  <div class="brandfoot">${valuesHtml()}<p class="muted" style="margin-top:12px"><a href="/privacy.html" target="_blank" rel="noopener">${t('Privacy notice')}</a> · ${t('Forgotten your password? Ask UPlus for a reset link.')}</p></div></div>`;
   app.querySelectorAll('[data-m]').forEach(b => b.onclick = () => authScreen(b.dataset.m));
-  $('#f').onsubmit = async e => { e.preventDefault(); const body = Object.fromEntries(new FormData(e.target));
+  $('#f').onsubmit = async e => { e.preventDefault(); const body = Object.fromEntries(new FormData(e.target)); if (mode === 'signup') body.consent = e.target.consent.checked; else delete body.consent;
     try { await api(mode === 'signup' ? '/signup' : '/login', { body }); boot(); } catch (x) { authScreen(mode, x.message); } };
+}
+function resetScreen(token, err = '') {
+  cur = () => resetScreen(token, ''); setNav();
+  app.innerHTML = `<div class="auth"><p class="eyebrow">${t('UPlus Ascend')}</p><h1>${t('Set a new password')}</h1><div class="rule"></div>
+  <form id="f"><label>${t('New password')}</label><input type="password" name="password" required minlength="8" autocomplete="new-password">
+  <label>${t('Confirm new password')}</label><input type="password" name="confirm" required autocomplete="new-password">
+  <div class="err">${esc(err)}</div><button class="btn block" style="margin-top:8px">${t('Save new password')}</button></form></div>`;
+  $('#f').onsubmit = async e => { e.preventDefault(); const f = e.target;
+    if (f.password.value !== f.confirm.value) return resetScreen(token, t('The two passwords do not match.'));
+    try { await api('/reset', { body: { token, password: f.password.value } }); history.replaceState(null, '', location.pathname); authScreen('login', '', t('Password updated. Sign in with your new password.')); }
+    catch (x) { resetScreen(token, x.message); } };
+}
+// A one-time link the admin sends to someone (reset or new-admin), with a copy button.
+const linkBox = (title, note, link) => `<div class="panel linkbox"><h2>${esc(title)}</h2><p class="muted">${esc(note)}</p>
+  <div class="row" style="align-items:center"><input type="text" readonly value="${esc(link)}" class="lnk"><button class="btn small" type="button" data-copy>${t('Copy')}</button></div></div>`;
+function wireCopy(root) { root.querySelectorAll('[data-copy]').forEach(b => b.onclick = async () => { const i = b.parentElement.querySelector('.lnk');
+  try { await navigator.clipboard.writeText(i.value); } catch { i.select(); document.execCommand && document.execCommand('copy'); } b.textContent = t('Copied'); }); }
+
+// ---------- account (parents and admins) ----------
+async function account(msg = {}) {
+  cur = () => account(); setNav('account');
+  const admin = ME.user.role === 'admin', adm = admin ? await api('/admin/admins') : null;
+  const flash = k => msg[k] ? `<div class="${msg[k].ok ? 'okmsg' : 'err'}">${esc(msg[k].text)}</div>` : '';
+  app.innerHTML = `<div class="head"><p class="eyebrow">${t('Account')}</p><h1>${esc(ME.user.name)}</h1><p class="muted" style="margin-top:6px">${esc(ME.user.email)}</p></div>
+  <div class="panel"><h2>${t('Your details')}</h2><form id="fn"><label>${t('Name')}</label><input type="text" name="name" value="${esc(ME.user.name)}" maxlength="60" required>${flash('name')}<button class="btn small" style="margin-top:10px">${t('Save')}</button></form></div>
+  <div class="panel"><h2>${t('Change password')}</h2><form id="fp"><label>${t('Current password')}</label><input type="password" name="current" required autocomplete="current-password">
+    <div class="row"><div><label>${t('New password')}</label><input type="password" name="next" required autocomplete="new-password"></div><div><label>${t('Confirm new password')}</label><input type="password" name="confirm" required autocomplete="new-password"></div></div>
+    ${flash('pw')}<button class="btn small" style="margin-top:10px">${t('Change password')}</button></form></div>
+  ${admin ? `<div class="panel"><h2>${t('Admin accounts')}</h2>
+    ${adm.admins.map(a => `<div class="lrowx"><div><b>${esc(a.name)}</b><br><span class="muted">${esc(a.email)}</span></div>${a.id === adm.me ? `<span class="tag">${t('You')}</span>` : `<button class="btn small secondary" data-rmadmin="${a.id}" data-name="${esc(a.name)}">${t('Remove')}</button>`}</div>`).join('')}
+    <h3>${t('Add an admin')}</h3><form id="fa"><div class="row"><div><label>${t('Name')}</label><input type="text" name="name" required></div><div><label>${t('Email')}</label><input type="email" name="email" required></div></div>${flash('admin')}<button class="btn small" style="margin-top:10px">${t('Add admin')}</button></form></div>
+    <div id="alink"></div>
+    <div class="panel"><h2>${t('Backup')}</h2><p class="muted">${t("Download a full copy of the database. Keep it somewhere safe and private: it contains every family's details and results.")}</p><a class="btn small secondary" href="/api/admin/backup" download>${t('Download backup')}</a></div>`
+  : `<div class="panel"><h2>${t('Children')}</h2>${ME.children.map(c => `<div class="row kidrow" data-cid="${c.id}" style="align-items:flex-end"><div><label>${t('First name')}</label><input type="text" data-k="name" value="${esc(c.name)}" maxlength="40"></div>
+      <div><label>${t('Year group')}</label><select data-k="year">${ME.years.map(y => `<option value="${esc(y)}" ${y === c.year ? 'selected' : ''}>${esc(yl(y))}</option>`).join('')}</select></div>
+      <div style="flex:0 0 auto;white-space:nowrap"><button class="btn small" data-save>${t('Save')}</button> <button class="btn small secondary" data-rm>${t('Remove')}</button></div></div>`).join('')}
+    ${flash('kids')}<button class="btn small secondary" id="addkid" style="margin-top:12px">${t('Add a child')}</button></div>
+    <div class="panel danger"><h2>${t('Delete account')}</h2><p class="muted">${t('This permanently deletes your account, your children and all of their practice history. Enter your password to confirm.')}</p>
+      <form id="fd"><label>${t('Password')}</label><input type="password" name="password" required autocomplete="current-password">${flash('del')}<button class="btn small danger" style="margin-top:10px">${t('Delete my account')}</button></form></div>`}
+  <p class="muted"><a href="/privacy.html" target="_blank" rel="noopener">${t('Privacy notice')}</a></p>`;
+  const refreshMe = async () => { ME = await api('/me'); child = ME.children.find(c => child && c.id === child.id) || ME.children[0] || null; };
+  $('#fn').onsubmit = async e => { e.preventDefault(); try { await api('/account', { method: 'PATCH', body: { name: e.target.name.value } }); await refreshMe(); account({ name: { ok: 1, text: t('Saved.') } }); } catch (x) { account({ name: { text: x.message } }); } };
+  $('#fp').onsubmit = async e => { e.preventDefault(); const f = e.target; if (f.next.value !== f.confirm.value) return account({ pw: { text: t('The two passwords do not match.') } });
+    try { await api('/account/password', { body: { current: f.current.value, next: f.next.value } }); account({ pw: { ok: 1, text: t('Password changed. Other devices have been signed out.') } }); } catch (x) { account({ pw: { text: x.message } }); } };
+  if (admin) {
+    $('#fa').onsubmit = async e => { e.preventDefault(); try { const r = await api('/admin/admins', { body: { name: e.target.name.value, email: e.target.email.value } }); await account();
+      $('#alink').innerHTML = linkBox(t('Add an admin'), t('Send this link to the new admin so they can choose their password. It works once and expires in {h} hours.', { h: r.hours }), r.link); wireCopy($('#alink')); } catch (x) { account({ admin: { text: x.message } }); } };
+    app.querySelectorAll('[data-rmadmin]').forEach(b => b.onclick = async () => { if (!confirm(t('Remove {name} as an admin?', { name: b.dataset.name }))) return; try { await api(`/admin/admins/${b.dataset.rmadmin}/delete`, { body: {} }); account(); } catch (x) { account({ admin: { text: x.message } }); } });
+  } else {
+    $('#addkid').onclick = () => addChild(false);
+    app.querySelectorAll('.kidrow').forEach(r => { const id = r.dataset.cid, g = k => r.querySelector(`[data-k=${k}]`).value;
+      r.querySelector('[data-save]').onclick = async () => { try { await api('/children/' + id, { method: 'PATCH', body: { name: g('name'), year: g('year') } }); await refreshMe(); account({ kids: { ok: 1, text: t('Saved.') } }); } catch (x) { account({ kids: { text: x.message } }); } };
+      r.querySelector('[data-rm]').onclick = async () => { if (!confirm(t('Remove {name} and all of their practice history? This cannot be undone.', { name: g('name') }))) return;
+        await api('/children/' + id, { method: 'DELETE', body: {} }); await refreshMe(); account({ kids: { ok: 1, text: t('Saved.') } }); }; });
+    $('#fd').onsubmit = async e => { e.preventDefault(); if (!confirm(t('Delete your account permanently? This cannot be undone.'))) return;
+      try { await api('/account/delete', { body: { password: e.target.password.value } }); ME = null; child = null; authScreen('login', '', t('Your account has been deleted.')); } catch (x) { account({ del: { text: x.message } }); } };
+  }
 }
 function addChild(first) {
   cur = () => addChild(first); setNav('home');
@@ -272,15 +332,37 @@ async function parentView() {
 }
 
 // ---------- admin: families ----------
+let FAM = { q: '', f: 'all' };
 async function admin() {
   cur = admin; setNav('admin'); const { families, signupCode } = await api('/admin/families');
+  const d14 = new Date(Date.now() - 13 * 864e5).toISOString().slice(0, 10);
+  const status = f => !f.paid ? 'expired' : f.trial ? 'trial' : 'active';
+  const tests = { all: () => true, active: f => status(f) === 'active', trial: f => status(f) === 'trial', expired: f => status(f) === 'expired', quiet: f => !f.last || f.last < d14 };
+  const labels = { all: t('All'), active: t('Paid'), trial: t('On trial'), expired: t('Expired'), quiet: t('Quiet for 14+ days') };
   app.innerHTML = `<div class="head"><p class="eyebrow">${t('Administration')}</p><h1>${t('Families')}</h1><p class="muted" style="margin-top:6px">${t('Signup code for new families: ')}<span class="tag warn">${esc(signupCode)}</span></p></div>
-  <div class="panel" style="padding:8px 20px">${families.length ? `<table><tr><th>${t('Family')}</th><th>${t('Children (week / total)')}</th><th>${t('Access')}</th><th></th></tr>${families.map(f => `<tr>
-    <td><b>${esc(f.name)}</b><br><span class="muted">${esc(f.email)}</span></td>
-    <td>${f.children.map(c => `${esc(c.name)} (${esc(yl(c.year))}): ${c.week} / ${c.total}`).join('<br>') || '–'}</td>
-    <td>${f.paid ? `<span class="tag good">${t('Active')}</span>` : `<span class="tag bad">${t('Expired')}</span>`}<br><span class="muted">${esc(f.paid_until || t('Trial'))}</span></td>
-    <td style="white-space:nowrap"><button class="btn small" data-w="4" data-u="${f.id}">${t('+4 weeks')}</button> <button class="btn small secondary" data-w="10" data-u="${f.id}">${t('+10 weeks')}</button></td></tr>`).join('')}</table>` : `<p class="empty">${t('No families have signed up yet.')}</p>`}</div>`;
-  app.querySelectorAll('[data-w]').forEach(b => b.onclick = async () => { await api('/admin/paid', { body: { userId: +b.dataset.u, addWeeks: +b.dataset.w } }); admin(); });
+  <div class="toolbar"><div style="flex:1;min-width:200px"><label style="margin-top:0">${t('Search families')}</label><input type="text" id="fq" value="${esc(FAM.q)}" autocomplete="off"></div>
+    <div><label>&nbsp;</label><div class="sc" id="ff">${Object.keys(tests).map(k => `<button data-f="${k}" class="${k === FAM.f ? 'on' : ''}">${labels[k]} <span class="muted">${families.filter(tests[k]).length}</span></button>`).join('')}</div></div></div>
+  <div id="flink"></div><p class="muted" id="fcount"></p><div class="panel" style="padding:8px 20px" id="ftable"></div>`;
+  const render = () => {
+    const term = FAM.q.toLowerCase(), rows = families.filter(tests[FAM.f]).filter(f => !term || (f.name + ' ' + f.email + ' ' + f.children.map(c => c.name).join(' ')).toLowerCase().includes(term));
+    $('#fcount').textContent = rows.length === 1 && LANG !== 'zh' ? '1 family' : t('{n} families', { n: rows.length });
+    $('#ftable').innerHTML = rows.length ? `<table><tr><th>${t('Family')}</th><th>${t('Children (week / total)')}</th><th>${t('Last practised')}</th><th>${t('Access')}</th><th></th></tr>${rows.map(f => `<tr>
+      <td><b>${esc(f.name)}</b><br><span class="muted">${esc(f.email)}</span></td>
+      <td>${f.children.map(c => `${esc(c.name)} (${esc(yl(c.year))}): ${c.week} / ${c.total}`).join('<br>') || '–'}</td>
+      <td class="num">${f.last ? esc(f.last) : `<span class="muted">${t('Never')}</span>`}</td>
+      <td>${status(f) === 'active' ? `<span class="tag good">${t('Active')}</span>` : status(f) === 'trial' ? `<span class="tag warn">${t('On trial')}</span>` : `<span class="tag bad">${t('Expired')}</span>`}<br><span class="muted">${esc(f.paid_until || t('Trial'))}</span></td>
+      <td class="acts"><button class="btn small" data-w="4" data-u="${f.id}">${t('+4 weeks')}</button> <button class="btn small secondary" data-w="10" data-u="${f.id}">${t('+10 weeks')}</button><br>
+        <button class="btn small ghost" data-reset="${f.id}" data-name="${esc(f.name)}">${t('Reset link')}</button> <button class="btn small ghost" data-del="${f.id}" data-name="${esc(f.name)}">${t('Remove')}</button></td></tr>`).join('')}</table>`
+      : `<p class="empty">${families.length ? t('No families match.') : t('No families have signed up yet.')}</p>`;
+    $('#ftable').querySelectorAll('[data-w]').forEach(b => b.onclick = async () => { await api('/admin/paid', { body: { userId: +b.dataset.u, addWeeks: +b.dataset.w } }); admin(); });
+    $('#ftable').querySelectorAll('[data-reset]').forEach(b => b.onclick = async () => { const r = await api('/admin/reset-link', { body: { userId: +b.dataset.reset } });
+      $('#flink').innerHTML = linkBox(t('Password reset link for {name}', { name: b.dataset.name }), t('Send this link to them on WeChat. It works once and expires in {h} hours.', { h: r.hours }), r.link); wireCopy($('#flink')); $('#flink').scrollIntoView({ block: 'nearest' }); });
+    $('#ftable').querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { if (!confirm(t("Remove {name}'s family account, children and all results? This cannot be undone.", { name: b.dataset.name }))) return;
+      await api(`/admin/families/${b.dataset.del}/delete`, { body: {} }); admin(); });
+  };
+  $('#fq').oninput = e => { FAM.q = e.target.value; render(); };
+  $('#ff').querySelectorAll('[data-f]').forEach(b => b.onclick = () => { FAM.f = b.dataset.f; $('#ff').querySelectorAll('[data-f]').forEach(x => x.classList.toggle('on', x === b)); render(); });
+  render();
 }
 
 // ---------- admin: question bank (manual add / edit / remove) ----------

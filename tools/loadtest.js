@@ -14,7 +14,7 @@ async function pool(items, conc, fn) { const out = []; let i = 0; await Promise.
   const fams = Array.from({ length: N }, (_, i) => ({ email: `load${i}@t.test`, pw: 'password-' + i }));
   // A: sign up N families (20 at a time) and add a child
   let lat = [], errs = 0, t0 = performance.now();
-  await pool(fams, 20, async f => { const r = await call('/api/signup', { method: 'POST', body: { name: 'Fam', email: f.email, password: f.pw, code: 'UPLUS' } }); lat.push(r.ms); if (!r.ok) { errs++; return; }
+  await pool(fams, 20, async f => { const r = await call('/api/signup', { method: 'POST', body: { name: 'Fam', email: f.email, password: f.pw, code: 'UPLUS', consent: true } }); lat.push(r.ms); if (!r.ok) { errs++; return; }
     f.cookie = r.cookie; const c = await call('/api/children', { method: 'POST', cookie: f.cookie, body: { name: 'Kid', year: 'Year 5' } }); f.child = c.j.id; });
   stat(`signup x${N} (20 at a time)`, lat, errs, (performance.now() - t0) / 1000);
   // B: login storm - everyone logs in at the same moment, while a logged-in user keeps polling /api/me

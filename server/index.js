@@ -1,10 +1,11 @@
 const http = require('http'), fs = require('fs'), path = require('path');
 // Values pasted into hosting dashboards often carry a stray space or newline; strip them so passwords, codes and keys still work.
-for (const k of ['ADMIN_EMAIL', 'ADMIN_PASSWORD', 'SIGNUP_CODE', 'ANTHROPIC_API_KEY', 'NODE_ENV', 'DB_FILE', 'BACKUP_DIR']) if (process.env[k] != null) process.env[k] = process.env[k].trim();
+for (const k of ['ADMIN_EMAIL', 'ADMIN_PASSWORD', 'SIGNUP_CODE', 'ANTHROPIC_API_KEY', 'NODE_ENV', 'DB_FILE', 'BACKUP_DIR', 'PUBLIC_URL']) if (process.env[k] != null) process.env[k] = process.env[k].trim();
 const db = require('./db'), auth = require('./auth'), mark = require('./mark'), stats = require('./stats');
 const BASE = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'questions.json'), 'utf8'));
 try { db.exec('ALTER TABLE questions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0'); } catch {}
 db.exec('CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT)');
+try { db.exec('ALTER TABLE users ADD COLUMN consent_at TEXT'); } catch {} // when the parent agreed to the privacy notice
 const imports = require('./imports');
 imports.ensureSchema(db); imports.migrateDrafts(db); // questions still waiting in the old approval queue go live once, as an "Earlier import"
 if (!db.prepare("SELECT v FROM meta WHERE k='seeded'").get()) { // one-off: load the sample questions so the app is not empty on first run
@@ -33,6 +34,11 @@ setInterval(() => { const now = Date.now(); for (const [k, h] of hits) if (h.res
 const clientIp = req => process.env.TRUST_PROXY ? String(req.headers['x-forwarded-for'] || '').split(',').pop().trim() || req.socket.remoteAddress : req.socket.remoteAddress; // behind one proxy, the last entry is the one the proxy added
 const cookieFlags = (maxAge) => `HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${SECURE ? '; Secure' : ''}`;
 const TOO_MANY = 'Too many attempts. Please wait a few minutes and try again.';
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Base address for links the admin sends to parents (password resets). Set PUBLIC_URL once a custom domain is in use.
+const origin = req => process.env.PUBLIC_URL ? process.env.PUBLIC_URL.replace(/\/$/, '')
+  : `${process.env.TRUST_PROXY && req.headers['x-forwarded-proto'] ? String(req.headers['x-forwarded-proto']).split(',')[0].trim() : (SECURE ? 'https' : 'http')}://${req.headers.host}`;
+const resetLink = (req, userId) => `${origin(req)}/#reset=${auth.createReset(userId)}`;
 const PUB = path.join(__dirname, '..', 'public');
 const today = () => new Date().toISOString().slice(0, 10);
 const strip = ({ answer, explain, imp, ...q }) => q;
@@ -54,9 +60,9 @@ function seed() {
 seed();
 const DEMO = !!db.prepare("SELECT 1 FROM users WHERE email='parent@uplus.test'").get(); // shows the demo-login hint only on demo databases
 
-const json = (res, code, obj, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(obj)); };
+const json = (res, code, obj, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers }); res.end(JSON.stringify(obj)); };
 const body = (req, max = 1e5) => new Promise(r => { let b = ''; req.on('data', c => { b += c; if (b.length > max) req.destroy(); }); req.on('end', () => { try { r(JSON.parse(b || '{}')); } catch { r({}); } }); req.on('close', () => r({})); });
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png' };
 
 function childFor(user, id) {
   const c = db.prepare('SELECT * FROM children WHERE id=?').get(id);
@@ -76,8 +82,9 @@ async function api(req, res, url) {
   if (p === '/api/signup' && m === 'POST') {
     if (limited('su:' + clientIp(req), 15, 3600e3)) return json(res, 429, { error: TOO_MANY });
     if (String(b.code || '').trim().toUpperCase() !== SIGNUP_CODE.toUpperCase()) return json(res, 403, { error: 'Invalid family code. Ask UPlus for your code.' });
-    if (!/^\S+@\S+\.\S+$/.test(b.email || '') || (b.password || '').length < 8 || !(b.name || '').trim()) return json(res, 400, { error: 'Enter your name, a valid email and a password of 8+ characters.' });
-    try { const id = await auth.createUser(b.email, b.name, b.password); return json(res, 200, { ok: 1 }, { 'set-cookie': `sid=${auth.newSession(id)}; ${cookieFlags(2592000)}` }); }
+    if (!EMAIL_RE.test(String(b.email || '').trim()) || (b.password || '').length < 8 || !(b.name || '').trim()) return json(res, 400, { error: 'Enter your name, a valid email and a password of 8+ characters.' });
+    if (b.consent !== true) return json(res, 400, { error: 'Please agree to the privacy notice to continue.' });
+    try { const id = await auth.createUser(b.email, b.name, b.password); db.prepare("UPDATE users SET consent_at=datetime('now') WHERE id=?").run(id); return json(res, 200, { ok: 1 }, { 'set-cookie': `sid=${auth.newSession(id)}; ${cookieFlags(2592000)}` }); }
     catch { return json(res, 409, { error: 'That email already has an account.' }); }
   }
   if (p === '/api/login' && m === 'POST') {
@@ -85,6 +92,16 @@ async function api(req, res, url) {
     if (limited('lg:' + ip, 60, 600e3) || limited('lge:' + String(b.email || '').toLowerCase().slice(0, 80), 10, 600e3)) return json(res, 429, { error: TOO_MANY });
     const u = await auth.checkLogin(b.email, b.password || '');
     return u ? json(res, 200, { ok: 1 }, { 'set-cookie': `sid=${auth.newSession(u.id)}; ${cookieFlags(2592000)}` }) : json(res, 401, { error: 'Wrong email or password.' });
+  }
+  if (p === '/api/reset' && m === 'POST') {
+    if (limited('rs:' + clientIp(req), 20, 3600e3)) return json(res, 429, { error: TOO_MANY });
+    if (String(b.password || '').length < 8) return json(res, 400, { error: 'Use a password of 8+ characters.' });
+    const bad = () => json(res, 400, { error: 'This link is invalid or has expired. Ask UPlus for a new one.' });
+    const uid = auth.peekReset(String(b.token || '')); if (!uid) return bad();
+    const u = db.prepare('SELECT role FROM users WHERE id=?').get(uid);
+    if (u && u.role === 'admin' && String(b.password).length < 10) return json(res, 400, { error: 'Admin passwords need 10+ characters.' }); // link stays usable
+    if (auth.useReset(String(b.token)) !== uid) return bad(); // consume only once the new password is acceptable
+    await auth.setPassword(uid, String(b.password)); auth.endSessions(uid); return json(res, 200, { ok: 1 });
   }
   if (p === '/api/logout') { auth.endSession(req.headers.cookie); return json(res, 200, { ok: 1 }, { 'set-cookie': `sid=; ${cookieFlags(0)}` }); }
   if (!user) return json(res, 401, { error: 'Please log in.' });
@@ -95,6 +112,21 @@ async function api(req, res, url) {
     Object.values(cat).forEach(y => Object.keys(y).forEach(s => y[s] = [...y[s]]));
     return json(res, 200, { user: { id: user.id, name: user.name, email: user.email, role: user.role, paidUntil: user.paid_until, paid: !!auth.isPaid(user) }, children, years: DATA.yearGroups, catalog: cat });
   }
+  if (p === '/api/account/password' && m === 'POST') {
+    if (limited('pw:' + user.id, 10, 600e3)) return json(res, 429, { error: TOO_MANY });
+    if (!(await auth.verifyPassword(user, b.current))) return json(res, 400, { error: 'Your current password is not correct.' });
+    const min = user.role === 'admin' ? 10 : 8; if (String(b.next || '').length < min) return json(res, 400, { error: user.role === 'admin' ? 'Admin passwords need 10+ characters.' : 'Use a password of 8+ characters.' });
+    await auth.setPassword(user.id, String(b.next)); auth.endSessions(user.id, auth.sessionToken(req.headers.cookie)); return json(res, 200, { ok: 1 }); // signs out other devices
+  }
+  if (p === '/api/account' && m === 'PATCH') { const name = String(b.name || '').trim().slice(0, 60); if (!name) return json(res, 400, { error: 'Enter your name.' });
+    db.prepare('UPDATE users SET name=? WHERE id=?').run(name, user.id); return json(res, 200, { ok: 1 }); }
+  if (p === '/api/account/delete' && m === 'POST') {
+    if (user.role !== 'parent') return json(res, 400, { error: 'Admin accounts are removed by another admin.' });
+    if (limited('pw:' + user.id, 10, 600e3)) return json(res, 429, { error: TOO_MANY });
+    if (!(await auth.verifyPassword(user, b.password))) return json(res, 400, { error: 'Your current password is not correct.' });
+    db.prepare('DELETE FROM users WHERE id=?').run(user.id); // children, results, sessions and reset links go with it
+    return json(res, 200, { ok: 1 }, { 'set-cookie': `sid=; ${cookieFlags(0)}` });
+  }
   if (p === '/api/children' && m === 'POST') {
     if (!(b.name || '').trim() || !DATA.yearGroups.includes(b.year)) return json(res, 400, { error: 'Enter a name and year group.' });
     const id = db.prepare('INSERT INTO children(user_id,name,year) VALUES(?,?,?)').run(user.id, b.name.trim().slice(0, 40), b.year).lastInsertRowid;
@@ -103,7 +135,9 @@ async function api(req, res, url) {
   const cm = /^\/api\/children\/(\d+)(?:\/(stats))?$/.exec(p);
   if (cm) {
     const c = childFor(user, +cm[1]); if (!c) return json(res, 404, { error: 'Not found' });
-    if (m === 'PATCH') { if (DATA.yearGroups.includes(b.year)) db.prepare('UPDATE children SET year=? WHERE id=?').run(b.year, c.id); return json(res, 200, { ok: 1 }); }
+    if (m === 'PATCH') { if (DATA.yearGroups.includes(b.year)) db.prepare('UPDATE children SET year=? WHERE id=?').run(b.year, c.id);
+      const name = String(b.name || '').trim().slice(0, 40); if (name) db.prepare('UPDATE children SET name=? WHERE id=?').run(name, c.id); return json(res, 200, { ok: 1 }); }
+    if (m === 'DELETE') { db.prepare('DELETE FROM children WHERE id=?').run(c.id); return json(res, 200, { ok: 1 }); } // results and mock tests go with it
     return json(res, 200, { child: { id: c.id, name: c.name, year: c.year }, stats: stats(c.id, QMAP) });
   }
 
@@ -113,8 +147,32 @@ async function api(req, res, url) {
       const weekAgo = new Date(Date.now() - 6 * 864e5).toISOString().slice(0, 10), agg = {};
       db.prepare('SELECT child_id, COUNT(*) n, SUM(day >= ?) w, MAX(day) last FROM attempts GROUP BY child_id').all(weekAgo).forEach(r => agg[r.child_id] = r);
       const kids = {}; db.prepare('SELECT id,user_id,name,year FROM children').all().forEach(c => (kids[c.user_id] ||= []).push({ id: c.id, name: c.name, year: c.year, total: (agg[c.id] || {}).n || 0, week: (agg[c.id] || {}).w || 0, last: (agg[c.id] || {}).last || null }));
-      const fams = db.prepare("SELECT id,name,email,paid_until,created FROM users WHERE role='parent' ORDER BY created DESC").all().map(f => ({ ...f, paid: !!auth.isPaid({ ...f, role: 'parent' }), children: kids[f.id] || [] }));
+      const fams = db.prepare("SELECT id,name,email,paid_until,created FROM users WHERE role='parent' ORDER BY created DESC").all().map(f => { const ch = kids[f.id] || [];
+        return { ...f, paid: !!auth.isPaid({ ...f, role: 'parent' }), trial: !f.paid_until || f.paid_until < today(), last: ch.map(c => c.last).filter(Boolean).sort().pop() || null, children: ch }; });
       return json(res, 200, { families: fams, signupCode: SIGNUP_CODE });
+    }
+    if (p === '/api/admin/reset-link' && m === 'POST') { const u = db.prepare('SELECT id FROM users WHERE id=?').get(b.userId); if (!u) return json(res, 404, { error: 'Not found' });
+      return json(res, 200, { link: resetLink(req, u.id), hours: 48 }); }
+    const fd = /^\/api\/admin\/families\/(\d+)\/delete$/.exec(p);
+    if (fd && m === 'POST') { const r = db.prepare("DELETE FROM users WHERE id=? AND role='parent'").run(+fd[1]); return r.changes ? json(res, 200, { ok: 1 }) : json(res, 404, { error: 'Not found' }); }
+    if (p === '/api/admin/admins' && m === 'GET') return json(res, 200, { admins: db.prepare("SELECT id,name,email,created FROM users WHERE role='admin' ORDER BY id").all(), me: user.id });
+    if (p === '/api/admin/admins' && m === 'POST') {
+      const email = String(b.email || '').trim().toLowerCase(), name = String(b.name || '').trim().slice(0, 60);
+      if (!name || !EMAIL_RE.test(email)) return json(res, 400, { error: 'Enter a name and a valid email.' });
+      if (db.prepare('SELECT 1 FROM users WHERE email=?').get(email)) return json(res, 409, { error: 'That email already has an account.' });
+      const id = await auth.createUser(email, name, crypto.randomBytes(24).toString('hex'), 'admin'); // they choose their own password through the link
+      return json(res, 200, { id, link: resetLink(req, id), hours: 48 });
+    }
+    const ad = /^\/api\/admin\/admins\/(\d+)\/delete$/.exec(p);
+    if (ad && m === 'POST') { const id = +ad[1];
+      if (id === user.id) return json(res, 400, { error: 'You cannot remove your own admin account.' });
+      if (!db.prepare("SELECT 1 FROM users WHERE id=? AND role='admin'").get(id)) return json(res, 404, { error: 'Not found' });
+      db.prepare('DELETE FROM users WHERE id=?').run(id); return json(res, 200, { ok: 1 }); }
+    if (p === '/api/admin/backup' && m === 'GET') {
+      const f = path.join(require('os').tmpdir(), `uplus-dl-${crypto.randomBytes(6).toString('hex')}.db`);
+      db.exec(`VACUUM INTO '${f.replace(/'/g, "''")}'`);
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'content-disposition': `attachment; filename="uplus-ascend-backup-${today()}.db"`, 'content-length': fs.statSync(f).size });
+      const st = fs.createReadStream(f); st.pipe(res); const done = () => fs.rm(f, { force: true }, () => {}); st.on('close', done); res.on('close', done); return;
     }
     if (p === '/api/admin/paid' && m === 'POST') {
       const u = db.prepare('SELECT * FROM users WHERE id=?').get(b.userId); if (!u) return json(res, 404, { error: 'No such family' });
@@ -217,7 +275,11 @@ function sendStatic(req, res, f) {
   res.writeHead(200, { 'content-type': MIME[path.extname(f)] || 'application/octet-stream', etag: e.etag, 'cache-control': 'no-cache', vary: 'Accept-Encoding', ...(gz ? { 'content-encoding': 'gzip' } : {}) });
   res.end(gz ? e.gz : e.raw);
 }
+const SEC = { 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'same-origin',
+  'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+  ...(SECURE ? { 'strict-transport-security': 'max-age=31536000' } : {}) };
 const server = http.createServer(async (req, res) => {
+  for (const k in SEC) res.setHeader(k, SEC[k]);
   const url = new URL(req.url, 'http://x');
   try {
     if (url.pathname === '/healthz') { db.prepare('SELECT 1').get(); return json(res, 200, { ok: 1 }); }
@@ -234,5 +296,5 @@ const BACKUP_DIR = process.env.BACKUP_DIR || path.join(__dirname, '..', 'backups
 function backup() { try { fs.mkdirSync(BACKUP_DIR, { recursive: true }); const f = path.join(BACKUP_DIR, `uplus-${today()}.db`);
   if (!fs.existsSync(f)) db.exec(`VACUUM INTO '${f.replace(/'/g, "''")}'`);
   fs.readdirSync(BACKUP_DIR).filter(x => /^uplus-.*\.db$/.test(x)).sort().slice(0, -7).forEach(x => fs.unlinkSync(path.join(BACKUP_DIR, x))); } catch (e) { console.error('backup failed:', e.message); } }
-setInterval(() => { try { auth.purgeSessions(); } catch {} backup(); }, 6 * 3600e3).unref(); setTimeout(backup, 60e3).unref();
+setInterval(() => { try { auth.purgeSessions(); auth.purgeResets(); } catch {} backup(); }, 6 * 3600e3).unref(); setTimeout(backup, 60e3).unref();
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { server.close(() => { try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch {} process.exit(0); }); setTimeout(() => process.exit(0), 8000).unref(); });

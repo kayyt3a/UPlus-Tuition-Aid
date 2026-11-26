@@ -20,3 +20,19 @@ exports.endSession = cookie => { const m = /sid=([a-f0-9]+)/.exec(cookie || '');
 exports.purgeSessions = () => db.prepare('DELETE FROM sessions WHERE exp<?').run(Date.now());
 exports.isPaid = u => u.role === 'admin' || (u.paid_until && u.paid_until >= new Date().toISOString().slice(0, 10))
   || (new Date(u.created).getTime() + 7 * 864e5 >= Date.now()); // 7-day free trial
+
+// ---- account management: password changes, one-time reset links, session revocation
+const sha = t => crypto.createHash('sha256').update(String(t)).digest('hex'); // only a hash of each reset token is stored
+db.exec(`CREATE TABLE IF NOT EXISTS resets(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, exp INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0);`);
+exports.sessionToken = cookie => { const m = /(?:^|;\s*)sid=([a-f0-9]+)/.exec(cookie || ''); return m ? m[1] : null; };
+exports.verifyPassword = async (u, pw) => crypto.timingSafeEqual(await scrypt(String(pw || ''), u.salt, 32), Buffer.from(u.hash, 'hex'));
+exports.setPassword = async (userId, pw) => { const salt = crypto.randomBytes(16).toString('hex');
+  db.prepare('UPDATE users SET salt=?, hash=? WHERE id=?').run(salt, (await scrypt(pw, salt, 32)).toString('hex'), userId); };
+exports.endSessions = (userId, keepToken) => db.prepare('DELETE FROM sessions WHERE user_id=? AND token<>?').run(userId, keepToken || '');
+exports.createReset = (userId, hours = 48) => { const t = crypto.randomBytes(24).toString('hex');
+  db.prepare('DELETE FROM resets WHERE user_id=?').run(userId); // a new link replaces any earlier one
+  db.prepare('INSERT INTO resets(token,user_id,exp) VALUES(?,?,?)').run(sha(t), userId, Date.now() + hours * 3600e3); return t; };
+exports.peekReset = t => { const r = db.prepare('SELECT * FROM resets WHERE token=?').get(sha(t)); return r && !r.used && r.exp >= Date.now() ? r.user_id : null; };
+exports.useReset = t => { const r = db.prepare('SELECT * FROM resets WHERE token=?').get(sha(t));
+  if (!r || r.used || r.exp < Date.now()) return null; db.prepare('UPDATE resets SET used=1 WHERE token=?').run(r.token); return r.user_id; };
+exports.purgeResets = () => db.prepare('DELETE FROM resets WHERE exp<? OR used=1').run(Date.now() - 864e5);
