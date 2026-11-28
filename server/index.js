@@ -6,6 +6,10 @@ const BASE = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'ques
 try { db.exec('ALTER TABLE questions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0'); } catch {}
 db.exec('CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT)');
 try { db.exec('ALTER TABLE users ADD COLUMN consent_at TEXT'); } catch {} // when the parent agreed to the privacy notice
+try { db.exec('ALTER TABLE attempts ADD COLUMN given TEXT'); } catch {} // the typed or chosen answer (never images), so a wrong answer key can be corrected for everyone
+db.exec(`CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY, qid TEXT NOT NULL, child_id INTEGER REFERENCES children(id) ON DELETE SET NULL, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  attempt_id INTEGER, given TEXT, reason TEXT NOT NULL, note TEXT, status TEXT NOT NULL DEFAULT 'open', created INTEGER NOT NULL, resolved INTEGER);
+  CREATE INDEX IF NOT EXISTS ix_reports_status ON reports(status);`);
 const imports = require('./imports');
 imports.ensureSchema(db); imports.migrateDrafts(db); // questions still waiting in the old approval queue go live once, as an "Earlier import"
 if (!db.prepare("SELECT v FROM meta WHERE k='seeded'").get()) { // one-off: load the sample questions so the app is not empty on first run
@@ -110,7 +114,8 @@ async function api(req, res, url) {
     const children = db.prepare(user.role === 'admin' ? 'SELECT * FROM children WHERE 0' : 'SELECT id,name,year FROM children WHERE user_id=?').all(...(user.role === 'admin' ? [] : [user.id]));
     const cat = {}; DATA.questions.forEach(q => { const y = cat[q.year] ||= {}; (y[q.subject] ||= new Set()).add(q.topic); });
     Object.values(cat).forEach(y => Object.keys(y).forEach(s => y[s] = [...y[s]]));
-    return json(res, 200, { user: { id: user.id, name: user.name, email: user.email, role: user.role, paidUntil: user.paid_until, paid: !!auth.isPaid(user) }, children, years: DATA.yearGroups, catalog: cat });
+    const openReports = user.role === 'admin' ? db.prepare("SELECT COUNT(*) n FROM reports WHERE status='open'").get().n : 0;
+    return json(res, 200, { user: { id: user.id, name: user.name, email: user.email, role: user.role, paidUntil: user.paid_until, paid: !!auth.isPaid(user) }, children, years: DATA.yearGroups, catalog: cat, openReports });
   }
   if (p === '/api/account/password' && m === 'POST') {
     if (limited('pw:' + user.id, 10, 600e3)) return json(res, 429, { error: TOO_MANY });
@@ -141,6 +146,16 @@ async function api(req, res, url) {
     return json(res, 200, { child: { id: c.id, name: c.name, year: c.year }, stats: stats(c.id, QMAP) });
   }
 
+  if (p === '/api/reports' && m === 'POST') {
+    const c = childFor(user, b.childId), q = QMAP[b.qid]; if (!c || !q) return json(res, 404, { error: 'Not found' });
+    if (limited('rp:' + user.id, 30, 864e5)) return json(res, 429, { error: TOO_MANY });
+    const reason = ['marked', 'question', 'other'].includes(b.reason) ? b.reason : 'other';
+    const at = b.attemptId ? db.prepare('SELECT id, given FROM attempts WHERE id=? AND child_id=? AND qid=?').get(+b.attemptId, c.id, q.id) : null;
+    if (at && db.prepare("SELECT 1 FROM reports WHERE attempt_id=? AND status='open'").get(at.id)) return json(res, 200, { ok: 1 }); // already reported
+    db.prepare('INSERT INTO reports(qid,child_id,user_id,attempt_id,given,reason,note,created) VALUES(?,?,?,?,?,?,?,?)').run(q.id, c.id, user.id, at ? at.id : null, at ? at.given : null, reason, String(b.note || '').trim().slice(0, 500), Date.now());
+    return json(res, 200, { ok: 1 });
+  }
+
   if (p.startsWith('/api/admin/')) {
     if (user.role !== 'admin') return json(res, 403, { error: 'Admins only' });
     if (p === '/api/admin/families') {
@@ -150,6 +165,30 @@ async function api(req, res, url) {
       const fams = db.prepare("SELECT id,name,email,paid_until,created FROM users WHERE role='parent' ORDER BY created DESC").all().map(f => { const ch = kids[f.id] || [];
         return { ...f, paid: !!auth.isPaid({ ...f, role: 'parent' }), trial: !f.paid_until || f.paid_until < today(), last: ch.map(c => c.last).filter(Boolean).sort().pop() || null, children: ch }; });
       return json(res, 200, { families: fams, signupCode: SIGNUP_CODE });
+    }
+    if (p === '/api/admin/reports' && m === 'GET') {
+      const rows = db.prepare(`SELECT r.*, c.name child, u.name family FROM reports r LEFT JOIN children c ON c.id=r.child_id LEFT JOIN users u ON u.id=r.user_id WHERE r.status='open' ORDER BY r.created`).all();
+      return json(res, 200, { reports: rows.map(r => { const q = QMAP[r.qid];
+        const same = r.given == null ? 0 : db.prepare('SELECT given FROM attempts WHERE qid=? AND correct=0 AND given IS NOT NULL').all(r.qid).filter(a => mark.normalize(a.given) === mark.normalize(r.given)).length;
+        return { id: r.id, qid: r.qid, question: q || null, given: r.given, reason: r.reason, note: r.note, created: r.created, child: r.child, family: r.family, same }; }), years: DATA.yearGroups, subjects: uniq('subject'), topics: uniq('topic') });
+    }
+    const rpm = /^\/api\/admin\/reports\/(\d+)\/(accept|resolve|dismiss)$/.exec(p);
+    if (rpm && m === 'POST') {
+      const r = db.prepare("SELECT * FROM reports WHERE id=? AND status='open'").get(+rpm[1]); if (!r) return json(res, 404, { error: 'Not found' });
+      let flipped = 0;
+      if (rpm[2] === 'accept') { // the child's answer was right: accept it for everyone who gave it, and fix their results
+        const q = QMAP[r.qid]; if (!q) return json(res, 404, { error: 'Not found' });
+        if (r.given != null && q.type !== 'written') {
+          const g = String(r.given).trim(), up = { ...q };
+          if (q.type === 'mc') { if (!(q.options || []).includes(g)) return json(res, 400, { error: 'That answer is not one of the options.' }); up.answer = [g, ...q.answer.filter(a => a !== g)]; }
+          else if (!q.answer.some(a => mark.normalize(a) === mark.normalize(g))) up.answer = [...q.answer, g];
+          db.prepare('UPDATE questions SET data=? WHERE id=?').run(JSON.stringify(up), q.id); loadQuestions();
+          const fix = db.prepare('UPDATE attempts SET correct=1 WHERE id=?');
+          db.prepare('SELECT id, given FROM attempts WHERE qid=? AND correct=0 AND given IS NOT NULL').all(q.id).forEach(a => { if (mark.normalize(a.given) === mark.normalize(g)) { fix.run(a.id); flipped++; } });
+        } else if (r.attempt_id) flipped = db.prepare('UPDATE attempts SET correct=1 WHERE id=? AND correct=0').run(r.attempt_id).changes; // handwriting: fix just this result
+      }
+      db.prepare('UPDATE reports SET status=?, resolved=? WHERE id=?').run(rpm[2] === 'dismiss' ? 'dismissed' : 'fixed', Date.now(), r.id);
+      return json(res, 200, { ok: 1, flipped });
     }
     if (p === '/api/admin/reset-link' && m === 'POST') { const u = db.prepare('SELECT id FROM users WHERE id=?').get(b.userId); if (!u) return json(res, 404, { error: 'Not found' });
       return json(res, 200, { link: resetLink(req, u.id), hours: 48 }); }
@@ -245,8 +284,9 @@ async function api(req, res, url) {
         correct = r.correct; feedback = r.feedback; }
     } else correct = mark.markSimple(q, b.given || '');
     const ts = Date.now();
-    db.prepare('INSERT INTO attempts(child_id,qid,correct,ms,mode,mock_id,day,ts) VALUES(?,?,?,?,?,?,?,?)').run(c.id, q.id, correct ? 1 : 0, Math.min(+b.ms || 0, 600000), b.mode || 'practice', b.mockId || null, today(), ts);
-    return json(res, 200, { correct, answer: q.answer[0], explain: feedback || q.explain || '' });
+    const given = b.image || !String(b.given || '').trim() ? null : String(b.given).trim().slice(0, 300);
+    const attemptId = db.prepare('INSERT INTO attempts(child_id,qid,correct,ms,mode,mock_id,day,ts,given) VALUES(?,?,?,?,?,?,?,?,?)').run(c.id, q.id, correct ? 1 : 0, Math.min(+b.ms || 0, 600000), b.mode || 'practice', b.mockId || null, today(), ts, given).lastInsertRowid;
+    return json(res, 200, { correct, answer: q.answer[0], explain: feedback || q.explain || '', attemptId });
   }
   if (p === '/api/mocks' && m === 'POST') {
     const c = childFor(user, b.childId); if (!c) return json(res, 404, { error: 'Not found' });

@@ -17,6 +17,7 @@ async function post(body) { // retries rate-limit / overload responses with back
   }
   throw new Error('AI unavailable (' + last + ')');
 }
+exports.normalize = norm;
 exports.markSimple = (q, given) => q.answer.some(a => norm(a) === norm(given));
 // image: optional data URL (jpeg/png/webp) of the child's handwritten working. Never stored, only sent for marking.
 exports.parseImage = d => { const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(d || ''); return m && m[2].length < 5.5e6 ? { media_type: m[1], data: m[2] } : null; };

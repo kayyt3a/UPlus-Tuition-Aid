@@ -53,7 +53,7 @@ async function boot() {
 function setNav(active) {
   nav.style.display = ''; const lb = $('#lang'); if (lb) lb.style.display = '';
   if (!ME) { nav.innerHTML = ''; return; }
-  const items = ME.user.role === 'admin' ? [['admin', 'users', t('Families')], ['qbank', 'list', t('Questions')], ['import', 'import', t('Import')], ['account', 'user', t('Account')]] : [['home', 'home', t('Practice')], ['mine', 'chart', t('Progress')], ['parent', 'users', t('Parents')], ['account', 'user', t('Account')]];
+  const items = ME.user.role === 'admin' ? [['admin', 'users', t('Families')], ['qbank', 'list', t('Questions') + (ME.openReports ? ` <span class="badge">${ME.openReports}</span>` : '')], ['import', 'import', t('Import')], ['account', 'user', t('Account')]] : [['home', 'home', t('Practice')], ['mine', 'chart', t('Progress')], ['parent', 'users', t('Parents')], ['account', 'user', t('Account')]];
   nav.innerHTML = items.map(([k, i, l]) => `<button data-nav="${k}" class="${k === active ? 'on' : ''}">${ico(i)}${l}</button>`).join('') + `<button data-nav="out">${ico('out')}${t('Log out')}</button>`;
 }
 nav.onclick = e => { const k = e.target.closest('[data-nav]')?.dataset.nav; if (!k) return; if (S) clearInterval(S.tick); S = null;
@@ -288,9 +288,21 @@ async function submit(q, given, btn, selfCorrect) {
   else { const a = $('#ans'); if (a) a.disabled = true; const sb = $('#sub'); if (sb) sb.remove(); lockInputs(); }
   const last = S.i + 1 >= S.qs.length, quick = S.mode === 'blitz' && r.correct;
   $('#fb').innerHTML = `<div class="fb ${r.correct ? 'good' : 'bad'}"><strong>${r.correct ? t('Correct') : t('Not quite')}</strong>${r.correct ? '' : `<div class="ex">${t('Answer: ')}<b>${mx(r.answer)}</b></div>`}${r.explain ? `<div class="ex">${mx(r.explain)}</div>` : ''}</div>
-    <div class="next-row"><button id="next" class="btn block">${last ? t('Finish') : t('Next question')}</button></div>`;
+    <div class="next-row"><button id="next" class="btn block">${last ? t('Finish') : t('Next question')}</button></div>
+    <div id="rep"><button class="linkbtn" type="button" id="repbtn">${r.correct ? t('Report a problem with this question') : t('Think this was marked wrong?')}</button></div>`;
   const next = () => { if (!S || S.qs[S.i] !== q) return; S.i++; S.i < S.qs.length ? question() : finish(); };
   $('#next').onclick = next; if (quick) setTimeout(next, 700); $('#next').focus();
+  $('#repbtn').onclick = () => reportForm(q, r);
+}
+// "Think this was marked wrong?" — goes to the admin's queue on the Questions page.
+function reportForm(q, r) {
+  const opts = [['marked', t('My answer was marked wrong')], ['question', t('The question or answer has a mistake')], ['other', t('Something else')]];
+  $('#rep').innerHTML = `<div class="panel" style="margin-top:12px"><label style="margin-top:0">${t('What is wrong?')}</label>
+    ${opts.map(([k, l], i) => `<label class="check" style="margin-top:6px"><input type="radio" name="why" value="${k}" ${(r.correct ? i === 1 : i === 0) ? 'checked' : ''}> <span>${l}</span></label>`).join('')}
+    <label>${t('Anything else UPlus should know? (optional)')}</label><textarea id="repnote" rows="2" maxlength="500"></textarea>
+    <div class="err"></div><button class="btn small" type="button" id="repsend">${t('Send to UPlus')}</button></div>`;
+  $('#repsend').onclick = async () => { try { await api('/reports', { body: { childId: child.id, qid: q.id, attemptId: r.attemptId, reason: app.querySelector('[name=why]:checked').value, note: $('#repnote').value } });
+    $('#rep').innerHTML = `<p class="okmsg">${t('Thanks. UPlus will check this question.')}</p>`; } catch (e) { $('#rep .err').textContent = e.message; } };
 }
 async function finish(timeUp) {
   const s = S; clearInterval(s.tick); let m = null;
@@ -385,8 +397,9 @@ function wireForm(el, onSave, onCancel) {
   el.querySelector('[data-a=save]').onclick = async () => { try { await onSave(read()); } catch (e) { el.querySelector('.err').textContent = e.message; } };
 }
 async function qbank() {
-  cur = qbank; setNav('qbank');
-  const r = await api('/admin/questions?' + new URLSearchParams(QB)), byId = Object.fromEntries(r.questions.map(q => [q.id, q]));
+  cur = qbank;
+  const [r, rp] = await Promise.all([api('/admin/questions?' + new URLSearchParams(QB)), api('/admin/reports')]); ME.openReports = rp.reports.length; setNav('qbank');
+  const byId = Object.fromEntries(r.questions.map(q => [q.id, q]));
   const typeName = Object.fromEntries(TYPES());
   app.innerHTML = `<div class="head"><p class="eyebrow">${t('Administration')}</p><h1>${t('Question bank')}</h1><p class="muted" style="margin-top:6px">${t('Add questions here one at a time, or use Import to extract many from a booklet.')}</p></div>
   <datalist id="dl-y">${r.years.map(x => `<option value="${esc(x)}">`).join('')}</datalist><datalist id="dl-s">${r.subjects.map(x => `<option value="${esc(x)}">`).join('')}</datalist><datalist id="dl-t">${r.topics.map(x => `<option value="${esc(x)}">`).join('')}</datalist>
@@ -395,6 +408,7 @@ async function qbank() {
     <div class="yr"><label>${t('Subject')}</label><select id="fs"><option value="">${t('All subjects')}</option>${r.subjects.map(x => `<option value="${esc(x)}" ${x === QB.subject ? 'selected' : ''}>${esc(sl(x))}</option>`).join('')}</select></div>
     <button class="btn" id="addq">${t('Add question')}</button></div>
   <div id="newq" class="panel" hidden></div>
+  ${reportsHtml(rp.reports)}
   ${r.samples ? `<div class="panel"><h2>${t('Sample questions')}</h2><p class="muted">${t('The app came with {n} placeholder questions.', { n: r.samples })}</p><button class="btn small secondary" id="rmsamples">${t('Remove all sample questions')}</button></div>` : ''}
   <p class="muted">${r.total === 1 && LANG !== 'zh' ? '1 question' : t('{n} questions', { n: r.total })}${r.total > r.questions.length ? ' · ' + t('Showing the first {n}. Use the filters to narrow down.', { n: r.questions.length }) : ''}</p>
   ${r.questions.length ? r.questions.map(q => `<div class="panel qrow" data-id="${esc(q.id)}"><div class="qmain"><b>${mx(q.q.length > 150 ? q.q.slice(0, 150) + '…' : q.q)}</b>
@@ -405,9 +419,30 @@ async function qbank() {
   $('#addq').onclick = () => { const box = $('#newq'); box.hidden = false; box.innerHTML = `<h2>${t('Add a question')}</h2>` + qForm({ year: QB.year || r.years[0] || '', subject: QB.subject || '', topic: '', type: 'mc', q: '', options: ['', '', '', ''], answer: [], explain: '' });
     wireForm(box, async d => { await api('/admin/questions', { body: d }); qbank(); }, () => { box.hidden = true; box.innerHTML = ''; }); box.scrollIntoView({ block: 'nearest' }); };
   const rs = $('#rmsamples'); if (rs) rs.onclick = async () => { if (confirm(t('Remove the sample questions? Your own questions are not affected.'))) { await api('/admin/questions/remove-samples', { body: {} }); qbank(); } };
+  wireReports(rp.reports);
   app.querySelectorAll('.qrow').forEach(row => { const id = row.dataset.id;
     row.querySelector('[data-a=del]').onclick = async () => { if (confirm(t('Delete this question? Students will no longer see it, but past results are kept.'))) { await api('/admin/questions/' + id, { method: 'DELETE', body: {} }); qbank(); } };
     row.querySelector('[data-a=edit]').onclick = () => { row.innerHTML = `<div style="width:100%">${qForm(byId[id])}</div>`; wireForm(row, async d => { await api('/admin/questions/' + id, { method: 'PATCH', body: d }); qbank(); }, qbank); }; });
+}
+
+const REASON = () => ({ marked: t('My answer was marked wrong'), question: t('The question or answer has a mistake'), other: t('Something else') });
+function reportsHtml(list) {
+  if (!list.length) return '';
+  return `<div class="panel reports"><h2>${t('Reports from families ({n})', { n: list.length })}</h2><p class="muted">${t('Children and parents flag answers they think were marked wrong. Accepting an answer adds it to the question and corrects the result for every child who gave it.')}</p>
+  ${list.map(x => { const q = x.question || {}; return `<div class="rep" data-rid="${x.id}"><div class="muted">${esc(x.family || '')}${x.child ? ' · ' + esc(x.child) : ''} · ${when(x.created)} · ${REASON()[x.reason] || ''}</div>
+    <b>${q.q ? mx(q.q.length > 200 ? q.q.slice(0, 200) + '…' : q.q) : t('This question has been removed.')}</b>
+    <div class="cmp"><div><span class="muted">${t('Answer key')}</span><br>${mx((q.answer || []).join(' | '))}</div><div><span class="muted">${t('Child answered')}</span><br>${x.given != null ? mx(x.given) : `<span class="muted">${t('Handwritten (not stored)')}</span>`}</div></div>
+    ${x.note ? `<p class="note">“${esc(x.note)}”</p>` : ''}${x.same > 1 ? `<p class="muted">${t('{n} results have this same answer marked wrong.', { n: x.same })}</p>` : ''}
+    <div class="err"></div><div class="acts">${q.q ? `<button class="btn small" data-act="accept">${x.given != null && q.type !== 'written' ? t('Accept this answer') : t('Mark this result correct')}</button> <button class="btn small secondary" data-act="edit">${t('Edit question')}</button> ` : ''}<button class="btn small secondary" data-act="dismiss">${t('Dismiss')}</button></div><div class="editbox"></div></div>`; }).join('')}</div>`;
+}
+function wireReports(list) {
+  const byId = Object.fromEntries(list.map(x => [x.id, x]));
+  app.querySelectorAll('.rep').forEach(el => { const x = byId[el.dataset.rid], act = k => el.querySelector(`[data-act=${k}]`), go = async k => { try { await api(`/admin/reports/${x.id}/${k}`, { body: {} }); qbank(); } catch (e) { el.querySelector('.err').textContent = e.message; } };
+    if (act('accept')) act('accept').onclick = () => go('accept');
+    act('dismiss').onclick = () => go('dismiss');
+    if (act('edit')) act('edit').onclick = () => { const box = el.querySelector('.editbox'); box.innerHTML = qForm(x.question);
+      wireForm(box, async d => { await api('/admin/questions/' + x.qid, { method: 'PATCH', body: d }); await api(`/admin/reports/${x.id}/resolve`, { body: {} }); qbank(); }, () => { box.innerHTML = ''; }); };
+  });
 }
 
 // ---------- admin: booklet import (questions go live straight away; the admin reads over and edits them) ----------
