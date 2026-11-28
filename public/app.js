@@ -166,6 +166,7 @@ function home() {
   ${subs.length ? `<div class="panel"><label style="margin-top:0">${t('Subject')}</label><div class="sc" id="subs">${subs.map(s => `<button data-s="${esc(s)}" class="${s === subj ? 'on' : ''}">${esc(sl(s))}</button>`).join('')}</div>
     <label>${t('Topic')}</label><select id="top"></select>
     <button class="btn cta block" id="go" style="margin-top:18px"><span>${t('Start practice')} <small>&nbsp;${t('10 questions')}</small></span>${ico('arrow')}</button></div>
+  <div class="list" style="margin-top:18px"><button class="lrow" id="mist" disabled>${ico('undo')}<span><b>${t('My mistakes')} <span class="badge muted-badge" id="mistn"></span></b><small id="mistd">${t('Questions you got wrong. Get each one right on two different days to clear it.')}</small></span>${ico('arrow')}</button></div>
   <label style="margin-top:26px">${t('Other ways to practise')}</label>
   <div class="list">
     <button class="lrow" id="blitz">${ico('bolt')}<span><b>${t('Flashcard blitz')}</b><small>${t('25 quick questions, one after another')}</small></span>${ico('arrow')}</button>
@@ -181,12 +182,14 @@ function home() {
   if (subs.length) {
     const q = (extra, mode, n) => startSession(`/questions?childId=${child.id}&n=${n}&year=${encodeURIComponent(child.year)}${extra}`, mode);
     const sel = () => `&subject=${encodeURIComponent(subj)}&topic=${encodeURIComponent(top.value)}`;
+    $('#mist').onclick = () => startSession(`/questions?childId=${child.id}&mode=mistakes&n=10`, 'mistakes');
     $('#go').onclick = () => q(sel(), 'practice', 10); $('#blitz').onclick = () => q(sel(), 'blitz', 25); $('#holiday').onclick = () => q('', 'holiday', 20);
     $('#mock').onclick = async () => { try { const r = await api('/mocks', { body: { childId: child.id, n: 15 } }); begin(r.questions, 'mock', { mockId: r.mockId, limit: r.limitSecs }); } catch (e) { alert(e.message); } };
   }
   api(`/children/${child.id}/stats`).then(({ stats: s }) => { const b = $('#gbar'); if (!b) return;
     b.style.width = Math.min(100, s.today / DAILY_GOAL * 100) + '%';
-    $('#gtxt').textContent = t('{n} of {g} questions today', { n: s.today, g: DAILY_GOAL }) + (s.streak ? ' · ' + t('{n}-day streak', { n: s.streak }) : ''); }).catch(() => {});
+    $('#gtxt').textContent = t('{n} of {g} questions today', { n: s.today, g: DAILY_GOAL }) + (s.streak ? ' · ' + t('{n}-day streak', { n: s.streak }) : '');
+    const mb = $('#mist'); if (mb) { mb.disabled = !s.mistakes; $('#mistn').textContent = s.mistakes || ''; if (!s.mistakes) $('#mistd').textContent = t('Nothing to review right now. Questions you get wrong will appear here.'); } }).catch(() => {});
 }
 function locked() { cur = locked; app.innerHTML = `<div class="auth"><p class="eyebrow">${t('Subscription')}</p><h1>${t('Practice is paused')}</h1><div class="rule"></div><p>${t("Your free trial or subscription has ended. Please contact UPlus Education to renew. Your child's progress is saved and will be here when you return.")}</p><button class="btn" id="p">${t('View progress')}</button></div>`; $('#p').onclick = parentView; }
 
@@ -202,7 +205,7 @@ function begin(qs, mode, extra) {
 }
 function timerTick() { if (!S || S.mode !== 'mock') return; const left = Math.ceil((S.deadline - Date.now()) / 1000), el = $('#timer');
   if (el) { el.textContent = fmt(left); el.classList.toggle('low', left < 60); } if (left <= 0) finish(true); }
-const modeName = () => ({ practice: t('Practice'), blitz: t('Flashcard blitz'), mock: t('Mock test'), holiday: t('Holiday challenge') });
+const modeName = () => ({ mistakes: t('My mistakes'), practice: t('Practice'), blitz: t('Flashcard blitz'), mock: t('Mock test'), holiday: t('Holiday challenge') });
 function question() {
   const q = S.qs[S.i]; S.qStart = Date.now(); S.busy = false; S.image = null; S.pad = null;
   const written = q.type === 'written', key = written ? 'im_w' : 'im_s';
@@ -314,7 +317,7 @@ async function finish(timeUp) {
     const msg = timeUp ? t('Time ran out. Unanswered questions count as incorrect.') : pct >= 90 ? t('Excellent result.') : pct >= 70 ? t('Solid work.') : pct >= 50 ? t('A good effort. A little more practice on the weaker topics will help.') : t('Keep going. Regular short sessions make the biggest difference.');
     app.innerHTML = `<div class="result"><p class="eyebrow">${t('{m} complete', { m: modeName()[s.mode] || t('Practice') })}</p><div class="score">${score}<small> / ${total}</small></div><p style="font-size:1.05rem;margin-top:10px">${msg}</p>
       ${strip([[fmt(secs), t('Time taken')], [pct + '%', t('Accuracy')], [st.streak ?? '–', t('Day streak')]])}
-      ${s.mode === 'mock' ? `<p class="muted">${t('Mock tests are saved so your parents can follow your progress.')}</p>` : ''}
+      ${s.mode === 'mock' ? `<p class="muted">${t('Mock tests are saved so your parents can follow your progress.')}</p>` : ''}${s.mode === 'mistakes' ? `<p class="muted">${st.mistakes ? t('{n} questions left in My mistakes. Come back on another day to clear them.', { n: st.mistakes }) : t('Your mistakes deck is empty. Well done!')}</p>` : ''}
       <div class="row" style="margin-top:16px"><button id="again" class="btn">${t('Back to practice')}</button><button class="btn secondary" id="prog">${t('View my progress')}</button></div></div>`;
     $('#again').onclick = home; $('#prog').onclick = mine; };
   render();
@@ -331,7 +334,7 @@ async function mine() {
   cur = mine; setNav('mine'); if (!child) return;
   const { stats: s } = await api(`/children/${child.id}/stats`);
   app.innerHTML = `<div class="head"><p class="eyebrow">${t('My progress')}</p><h1>${esc(child.name)}</h1></div>
-    ${strip([[s.total, t('Questions answered')], [s.today, t('Today')], [s.streak, t('Day streak')], [s.xp, t('Points')]])}
+    ${strip([[s.total, t('Questions answered')], [s.today, t('Today')], [s.streak, t('Day streak')], [s.mistakes, t('My mistakes')]])}
     <h3>${t('Last 14 days')}</h3>${chart(s.last14)}<h3>${t('By topic')}</h3>${topicList(s.topics)}`;
 }
 async function parentView() {

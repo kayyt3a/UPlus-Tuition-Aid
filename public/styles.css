@@ -214,3 +214,5 @@ main.doc{max-width:720px}main.doc h2{margin-top:26px}main.doc li{margin:6px 0}ma
 .linkbtn{background:none;border:0;padding:8px 0 0;color:var(--muted);font-size:.84rem;text-decoration:underline;cursor:pointer;font-weight:500}
 .reports .rep{border-top:1px solid var(--line);padding:14px 0}.reports .cmp{display:flex;gap:24px;margin:8px 0;flex-wrap:wrap}.reports .note{font-style:italic;margin:6px 0}
 .reports .acts{margin-top:8px}.reports .editbox{margin-top:10px}
+.badge.muted-badge{background:var(--accent-l);color:var(--accent-t)}.badge.muted-badge:empty{display:none}
+.lrow:disabled{cursor:default;opacity:.7}.lrow:disabled:hover{background:none}

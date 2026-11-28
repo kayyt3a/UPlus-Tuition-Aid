@@ -170,4 +170,9 @@ window.ZH = {
   "Edit question": "编辑题目",
   "Dismiss": "忽略",
   "That answer is not one of the options.": "这个答案不是选项之一。",
+  "My mistakes": "我的错题",
+  "Questions you got wrong. Get each one right on two different days to clear it.": "做错的题会收集在这里。在两个不同的日子各答对一次,即可清除。",
+  "Nothing to review right now. Questions you get wrong will appear here.": "目前没有需要复习的题。做错的题会出现在这里。",
+  "{n} questions left in My mistakes. Come back on another day to clear them.": "错题本还剩 {n} 道题。换一天再来练习就能清除。",
+  "Your mistakes deck is empty. Well done!": "错题本已清空,太棒了!",
 };

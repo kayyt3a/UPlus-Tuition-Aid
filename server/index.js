@@ -1,7 +1,7 @@
 const http = require('http'), fs = require('fs'), path = require('path');
 // Values pasted into hosting dashboards often carry a stray space or newline; strip them so passwords, codes and keys still work.
 for (const k of ['ADMIN_EMAIL', 'ADMIN_PASSWORD', 'SIGNUP_CODE', 'ANTHROPIC_API_KEY', 'NODE_ENV', 'DB_FILE', 'BACKUP_DIR', 'PUBLIC_URL']) if (process.env[k] != null) process.env[k] = process.env[k].trim();
-const db = require('./db'), auth = require('./auth'), mark = require('./mark'), stats = require('./stats');
+const db = require('./db'), auth = require('./auth'), mark = require('./mark'), stats = require('./stats'), mistakes = require('./mistakes');
 const BASE = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'questions.json'), 'utf8'));
 try { db.exec('ALTER TABLE questions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0'); } catch {}
 db.exec('CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT)');
@@ -15,12 +15,13 @@ imports.ensureSchema(db); imports.migrateDrafts(db); // questions still waiting 
 if (!db.prepare("SELECT v FROM meta WHERE k='seeded'").get()) { // one-off: load the sample questions so the app is not empty on first run
   const ins = db.prepare('INSERT OR IGNORE INTO questions(id,data) VALUES(?,?)'); BASE.questions.forEach(q => ins.run(q.id, JSON.stringify(q)));
   db.prepare("INSERT INTO meta VALUES('seeded','1')").run(); }
-let DATA, QMAP;
+let DATA, QMAP, LIVE = new Set();
 function loadQuestions() {
   const rows = db.prepare('SELECT data, archived FROM questions').all().map(r => ({ q: JSON.parse(r.data), arch: r.archived }));
   const active = rows.filter(r => !r.arch && !(r.q.imp && r.q.imp.needsFix)).map(r => r.q); // incomplete imports stay hidden until the admin fixes them
   DATA = { yearGroups: [...new Set([...BASE.yearGroups, ...active.map(q => q.year)])].sort(), questions: active };
   QMAP = Object.fromEntries(rows.map(r => [r.q.id, r.q])); // includes removed questions so old results still map to a topic
+  LIVE = new Set(active.map(q => q.id));
 }
 loadQuestions();
 const uniq = k => [...new Set(DATA.questions.map(q => q[k]))].sort();
@@ -143,7 +144,7 @@ async function api(req, res, url) {
     if (m === 'PATCH') { if (DATA.yearGroups.includes(b.year)) db.prepare('UPDATE children SET year=? WHERE id=?').run(b.year, c.id);
       const name = String(b.name || '').trim().slice(0, 40); if (name) db.prepare('UPDATE children SET name=? WHERE id=?').run(name, c.id); return json(res, 200, { ok: 1 }); }
     if (m === 'DELETE') { db.prepare('DELETE FROM children WHERE id=?').run(c.id); return json(res, 200, { ok: 1 }); } // results and mock tests go with it
-    return json(res, 200, { child: { id: c.id, name: c.name, year: c.year }, stats: stats(c.id, QMAP) });
+    return json(res, 200, { child: { id: c.id, name: c.name, year: c.year }, stats: { ...stats(c.id, QMAP), mistakes: mistakes.deck(db, c.id, id => LIVE.has(id)).length } });
   }
 
   if (p === '/api/reports' && m === 'POST') {
@@ -267,7 +268,11 @@ async function api(req, res, url) {
   if (p === '/api/questions' && m === 'GET') {
     const c = childFor(user, +url.searchParams.get('childId')); if (!c) return json(res, 404, { error: 'Not found' });
     const g = k => url.searchParams.get(k) || '';
-    const qs = pickQuestions(c, { year: g('year'), subject: g('subject'), topic: g('topic'), n: Math.min(+g('n') || 10, 40) });
+    const n = Math.min(+g('n') || 10, 40);
+    if (g('mode') === 'mistakes') { // oldest, least-practised mistakes first, any subject or year
+      const qs = mistakes.deck(db, c.id, id => LIVE.has(id)).slice(0, n).map(d => QMAP[d.qid]).sort(() => Math.random() - 0.5);
+      return json(res, 200, { questions: qs.map(strip) }); }
+    const qs = pickQuestions(c, { year: g('year'), subject: g('subject'), topic: g('topic'), n });
     return json(res, 200, { questions: qs.map(strip) });
   }
   if (p === '/api/answer' && m === 'POST') {
