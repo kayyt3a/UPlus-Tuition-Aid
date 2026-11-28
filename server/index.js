@@ -1,11 +1,12 @@
 const http = require('http'), fs = require('fs'), path = require('path');
 // Values pasted into hosting dashboards often carry a stray space or newline; strip them so passwords, codes and keys still work.
 for (const k of ['ADMIN_EMAIL', 'ADMIN_PASSWORD', 'SIGNUP_CODE', 'ANTHROPIC_API_KEY', 'NODE_ENV', 'DB_FILE', 'BACKUP_DIR', 'PUBLIC_URL']) if (process.env[k] != null) process.env[k] = process.env[k].trim();
-const db = require('./db'), auth = require('./auth'), mark = require('./mark'), stats = require('./stats'), mistakes = require('./mistakes');
+const db = require('./db'), auth = require('./auth'), mark = require('./mark'), stats = require('./stats'), mistakes = require('./mistakes'), summary = require('./summary');
 const BASE = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'questions.json'), 'utf8'));
 try { db.exec('ALTER TABLE questions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0'); } catch {}
 db.exec('CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT)');
 try { db.exec('ALTER TABLE users ADD COLUMN consent_at TEXT'); } catch {} // when the parent agreed to the privacy notice
+try { db.exec("ALTER TABLE users ADD COLUMN lang TEXT NOT NULL DEFAULT 'en'"); } catch {} // the family's language, for weekly summaries
 try { db.exec('ALTER TABLE attempts ADD COLUMN given TEXT'); } catch {} // the typed or chosen answer (never images), so a wrong answer key can be corrected for everyone
 db.exec(`CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY, qid TEXT NOT NULL, child_id INTEGER REFERENCES children(id) ON DELETE SET NULL, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
   attempt_id INTEGER, given TEXT, reason TEXT NOT NULL, note TEXT, status TEXT NOT NULL DEFAULT 'open', created INTEGER NOT NULL, resolved INTEGER);
@@ -69,6 +70,7 @@ const json = (res, code, obj, headers = {}) => { res.writeHead(code, { 'content-
 const body = (req, max = 1e5) => new Promise(r => { let b = ''; req.on('data', c => { b += c; if (b.length > max) req.destroy(); }); req.on('end', () => { try { r(JSON.parse(b || '{}')); } catch { r({}); } }); req.on('close', () => r({})); });
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png' };
 
+const weeklyFor = (c, lang, req) => summary.weekly(db, c, QMAP, { lang, link: origin(req) + '/', mistakes: mistakes.deck(db, c.id, id => LIVE.has(id)).length });
 function childFor(user, id) {
   const c = db.prepare('SELECT * FROM children WHERE id=?').get(id);
   return c && (c.user_id === user.id || user.role === 'admin') ? c : null;
@@ -116,7 +118,7 @@ async function api(req, res, url) {
     const cat = {}; DATA.questions.forEach(q => { const y = cat[q.year] ||= {}; (y[q.subject] ||= new Set()).add(q.topic); });
     Object.values(cat).forEach(y => Object.keys(y).forEach(s => y[s] = [...y[s]]));
     const openReports = user.role === 'admin' ? db.prepare("SELECT COUNT(*) n FROM reports WHERE status='open'").get().n : 0;
-    return json(res, 200, { user: { id: user.id, name: user.name, email: user.email, role: user.role, paidUntil: user.paid_until, paid: !!auth.isPaid(user) }, children, years: DATA.yearGroups, catalog: cat, openReports });
+    return json(res, 200, { user: { id: user.id, name: user.name, email: user.email, role: user.role, lang: user.lang, paidUntil: user.paid_until, paid: !!auth.isPaid(user) }, children, years: DATA.yearGroups, catalog: cat, openReports });
   }
   if (p === '/api/account/password' && m === 'POST') {
     if (limited('pw:' + user.id, 10, 600e3)) return json(res, 429, { error: TOO_MANY });
@@ -124,8 +126,10 @@ async function api(req, res, url) {
     const min = user.role === 'admin' ? 10 : 8; if (String(b.next || '').length < min) return json(res, 400, { error: user.role === 'admin' ? 'Admin passwords need 10+ characters.' : 'Use a password of 8+ characters.' });
     await auth.setPassword(user.id, String(b.next)); auth.endSessions(user.id, auth.sessionToken(req.headers.cookie)); return json(res, 200, { ok: 1 }); // signs out other devices
   }
-  if (p === '/api/account' && m === 'PATCH') { const name = String(b.name || '').trim().slice(0, 60); if (!name) return json(res, 400, { error: 'Enter your name.' });
-    db.prepare('UPDATE users SET name=? WHERE id=?').run(name, user.id); return json(res, 200, { ok: 1 }); }
+  if (p === '/api/account' && m === 'PATCH') {
+    if (b.lang === 'en' || b.lang === 'zh') db.prepare('UPDATE users SET lang=? WHERE id=?').run(b.lang, user.id);
+    if (b.name !== undefined) { const name = String(b.name || '').trim().slice(0, 60); if (!name) return json(res, 400, { error: 'Enter your name.' }); db.prepare('UPDATE users SET name=? WHERE id=?').run(name, user.id); }
+    return json(res, 200, { ok: 1 }); }
   if (p === '/api/account/delete' && m === 'POST') {
     if (user.role !== 'parent') return json(res, 400, { error: 'Admin accounts are removed by another admin.' });
     if (limited('pw:' + user.id, 10, 600e3)) return json(res, 429, { error: TOO_MANY });
@@ -138,9 +142,10 @@ async function api(req, res, url) {
     const id = db.prepare('INSERT INTO children(user_id,name,year) VALUES(?,?,?)').run(user.id, b.name.trim().slice(0, 40), b.year).lastInsertRowid;
     return json(res, 200, { id });
   }
-  const cm = /^\/api\/children\/(\d+)(?:\/(stats))?$/.exec(p);
+  const cm = /^\/api\/children\/(\d+)(?:\/(stats|summary))?$/.exec(p);
   if (cm) {
     const c = childFor(user, +cm[1]); if (!c) return json(res, 404, { error: 'Not found' });
+    if (cm[2] === 'summary') return json(res, 200, weeklyFor(c, url.searchParams.get('lang') === 'zh' ? 'zh' : 'en', req));
     if (m === 'PATCH') { if (DATA.yearGroups.includes(b.year)) db.prepare('UPDATE children SET year=? WHERE id=?').run(b.year, c.id);
       const name = String(b.name || '').trim().slice(0, 40); if (name) db.prepare('UPDATE children SET name=? WHERE id=?').run(name, c.id); return json(res, 200, { ok: 1 }); }
     if (m === 'DELETE') { db.prepare('DELETE FROM children WHERE id=?').run(c.id); return json(res, 200, { ok: 1 }); } // results and mock tests go with it
@@ -190,6 +195,12 @@ async function api(req, res, url) {
       }
       db.prepare('UPDATE reports SET status=?, resolved=? WHERE id=?').run(rpm[2] === 'dismiss' ? 'dismissed' : 'fixed', Date.now(), r.id);
       return json(res, 200, { ok: 1, flipped });
+    }
+    if (p === '/api/admin/summaries' && m === 'GET') { // families with access, each in their own language unless the admin picks one
+      const force = ['en', 'zh'].includes(url.searchParams.get('lang')) ? url.searchParams.get('lang') : null;
+      const fams = db.prepare("SELECT id,name,email,lang,paid_until,created FROM users WHERE role='parent' ORDER BY name COLLATE NOCASE").all().filter(f => auth.isPaid({ ...f, role: 'parent' }));
+      return json(res, 200, { families: fams.map(f => { const lang = force || f.lang || 'en';
+        return { id: f.id, name: f.name, email: f.email, lang, children: db.prepare('SELECT * FROM children WHERE user_id=? ORDER BY id').all(f.id).map(c => ({ id: c.id, name: c.name, ...weeklyFor(c, lang, req) })) }; }).filter(f => f.children.length) });
     }
     if (p === '/api/admin/reset-link' && m === 'POST') { const u = db.prepare('SELECT id FROM users WHERE id=?').get(b.userId); if (!u) return json(res, 404, { error: 'Not found' });
       return json(res, 200, { link: resetLink(req, u.id), hours: 48 }); }

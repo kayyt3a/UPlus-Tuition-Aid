@@ -47,6 +47,7 @@ async function boot() {
   const rt = /^#reset=([a-f0-9]{20,})$/.exec(location.hash); if (rt) return resetScreen(rt[1]);
   try { ME = await api('/me'); } catch { ME = null; }
   if (!ME) return authScreen();
+  if (ME.user.lang !== LANG) api('/account', { method: 'PATCH', body: { lang: LANG } }).catch(() => {});
   const saved = +LS.get('child'); child = ME.children.find(c => c.id === saved) || ME.children[0] || null;
   ME.user.role === 'admin' ? admin() : child ? home() : addChild(true);
 }
@@ -58,7 +59,7 @@ function setNav(active) {
 }
 nav.onclick = e => { const k = e.target.closest('[data-nav]')?.dataset.nav; if (!k) return; if (S) clearInterval(S.tick); S = null;
   ({ home, mine, parent: parentView, admin, qbank, import: importScreen, account, out: async () => { await api('/logout', { body: {} }); ME = null; authScreen(); } })[k](); };
-$('#lang').onclick = () => { LANG = LANG === 'zh' ? 'en' : 'zh'; LS.set('lang', LANG); applyLang(); if (cur) cur(); };
+$('#lang').onclick = () => { LANG = LANG === 'zh' ? 'en' : 'zh'; LS.set('lang', LANG); applyLang(); if (ME) { ME.user.lang = LANG; api('/account', { method: 'PATCH', body: { lang: LANG } }).catch(() => {}); } if (cur) cur(); };
 applyLang();
 
 // ---------- shared bits ----------
@@ -102,7 +103,10 @@ function resetScreen(token, err = '') {
 // A one-time link the admin sends to someone (reset or new-admin), with a copy button.
 const linkBox = (title, note, link) => `<div class="panel linkbox"><h2>${esc(title)}</h2><p class="muted">${esc(note)}</p>
   <div class="row" style="align-items:center"><input type="text" readonly value="${esc(link)}" class="lnk"><button class="btn small" type="button" data-copy>${t('Copy')}</button></div></div>`;
-function wireCopy(root) { root.querySelectorAll('[data-copy]').forEach(b => b.onclick = async () => { const i = b.parentElement.querySelector('.lnk');
+const textBox = (title, text) => `<div class="panel linkbox"><h2>${esc(title)}</h2><textarea class="lnk sumtext" readonly rows="${Math.min(12, text.split('\n').length + 1)}">${esc(text)}</textarea>
+  <div class="bact"><button class="btn small" type="button" data-copy>${t('Copy')}</button>${navigator.share ? `<button class="btn small secondary" type="button" data-share>${t('Share')}</button>` : ''}</div></div>`;
+function wireCopy(root) { root.querySelectorAll('[data-share]').forEach(b => b.onclick = () => navigator.share({ text: b.closest('.linkbox, .sumrow').querySelector('.lnk').value }).catch(() => {}));
+  root.querySelectorAll('[data-copy]').forEach(b => b.onclick = async () => { const i = b.closest('.linkbox, .sumrow').querySelector('.lnk');
   try { await navigator.clipboard.writeText(i.value); } catch { i.select(); document.execCommand && document.execCommand('copy'); } b.textContent = t('Copied'); }); }
 
 // ---------- account (parents and admins) ----------
@@ -341,9 +345,11 @@ async function parentView() {
   cur = parentView; setNav('parent');
   const all = await Promise.all(ME.children.map(c => api(`/children/${c.id}/stats`)));
   app.innerHTML = `<div class="head"><p class="eyebrow">${t('Parent dashboard')}</p><h1>${esc(ME.user.name)}</h1><p class="muted" style="margin-top:6px">${ME.user.paidUntil ? t('Subscription active until {d}', { d: esc(ME.user.paidUntil) }) : t('Free trial')}</p></div>` +
-    (all.map(({ child: c, stats: s }) => `<div class="panel"><div class="childhead"><h2>${esc(c.name)}</h2><span>${esc(yl(c.year))}</span></div>
+    (all.map(({ child: c, stats: s }) => `<div class="panel"><div class="childhead"><h2>${esc(c.name)}</h2><span>${esc(yl(c.year))}</span><span style="flex:1"></span><button class="btn small secondary" data-sum="${c.id}">${t('Weekly summary')}</button></div><div id="sum-${c.id}"></div>
     ${strip([[s.week, t('This week')], [s.total, t('All time')], [s.accuracy + '%', t('Accuracy')], [s.avgSecs ? s.avgSecs + t('s') : '–', t('Avg per question')], [s.activeDays, t('Days practised')], [s.streak, t('Day streak')]])}
     <h3>${t('Daily activity, last 14 days')}</h3>${chart(s.last14)}<h3>${t('Mock tests')}</h3>${mockTable(s.mocks)}<h3>${t('Topic strengths')}</h3>${topicList(s.topics)}</div>`).join('') || `<p class="empty">${t('No children added yet.')}</p>`);
+  app.querySelectorAll('[data-sum]').forEach(b => b.onclick = async () => { const id = b.dataset.sum, r = await api(`/children/${id}/summary?lang=${LANG}`), box = $('#sum-' + id);
+    box.innerHTML = textBox(t('Weekly summary'), r.text); wireCopy(box); b.remove(); });
 }
 
 // ---------- admin: families ----------
@@ -355,6 +361,7 @@ async function admin() {
   const tests = { all: () => true, active: f => status(f) === 'active', trial: f => status(f) === 'trial', expired: f => status(f) === 'expired', quiet: f => !f.last || f.last < d14 };
   const labels = { all: t('All'), active: t('Paid'), trial: t('On trial'), expired: t('Expired'), quiet: t('Quiet for 14+ days') };
   app.innerHTML = `<div class="head"><p class="eyebrow">${t('Administration')}</p><h1>${t('Families')}</h1><p class="muted" style="margin-top:6px">${t('Signup code for new families: ')}<span class="tag warn">${esc(signupCode)}</span></p></div>
+  <p><button class="btn small secondary" id="sums">${t('Weekly summaries for WeChat')}</button></p>
   <div class="toolbar"><div style="flex:1;min-width:200px"><label style="margin-top:0">${t('Search families')}</label><input type="text" id="fq" value="${esc(FAM.q)}" autocomplete="off"></div>
     <div><label>&nbsp;</label><div class="sc" id="ff">${Object.keys(tests).map(k => `<button data-f="${k}" class="${k === FAM.f ? 'on' : ''}">${labels[k]} <span class="muted">${families.filter(tests[k]).length}</span></button>`).join('')}</div></div></div>
   <div id="flink"></div><p class="muted" id="fcount"></p><div class="panel" style="padding:8px 20px" id="ftable"></div>`;
@@ -375,9 +382,26 @@ async function admin() {
     $('#ftable').querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { if (!confirm(t("Remove {name}'s family account, children and all results? This cannot be undone.", { name: b.dataset.name }))) return;
       await api(`/admin/families/${b.dataset.del}/delete`, { body: {} }); admin(); });
   };
+  $('#sums').onclick = () => summaries();
   $('#fq').oninput = e => { FAM.q = e.target.value; render(); };
   $('#ff').querySelectorAll('[data-f]').forEach(b => b.onclick = () => { FAM.f = b.dataset.f; $('#ff').querySelectorAll('[data-f]').forEach(x => x.classList.toggle('on', x === b)); render(); });
   render();
+}
+
+let SUMLANG = '';
+async function summaries() {
+  cur = summaries; setNav('admin');
+  const r = await api('/admin/summaries' + (SUMLANG ? '?lang=' + SUMLANG : '')), n = r.families.reduce((a, f) => a + f.children.length, 0);
+  app.innerHTML = `<button class="btn small ghost" id="back">← ${t('Families')}</button>
+  <div class="head"><p class="eyebrow">${t('Administration')}</p><h1>${t('Weekly summaries')}</h1><p class="muted" style="margin-top:6px">${t('Copy each message and send it to the family on WeChat, in a private chat. Each family gets the language they use in the app, unless you choose one here.')}</p></div>
+  <div class="toolbar"><div style="flex:1;min-width:200px"><label style="margin-top:0">${t('Search families')}</label><input type="text" id="sq" autocomplete="off"></div>
+    <div><label>${t('Language')}</label><div class="sc" id="sl">${[['', t("Family's language")], ['en', 'English'], ['zh', '中文']].map(([k, l]) => `<button data-l="${k}" class="${k === SUMLANG ? 'on' : ''}">${l}</button>`).join('')}</div></div></div>
+  <p class="muted">${t('{n} summaries', { n })}</p>
+  ${r.families.map(f => f.children.map(c => `<div class="panel sumrow" data-s="${esc((f.name + ' ' + f.email + ' ' + c.name).toLowerCase())}"><div class="bact"><b>${esc(f.name)}</b><span class="muted">${esc(c.name)} · ${c.week.questions ? t('{n} questions this week', { n: c.week.questions }) : t('No practice this week')}</span><span style="flex:1"></span><span class="tag">${f.lang === 'zh' ? '中文' : 'English'}</span><button class="btn small" type="button" data-copy>${t('Copy')}</button></div>
+    <details><summary class="muted">${t('Preview')}</summary><textarea class="lnk sumtext" readonly rows="${Math.min(12, c.text.split('\n').length + 1)}">${esc(c.text)}</textarea></details></div>`).join('')).join('') || `<p class="empty">${t('No families with active access yet.')}</p>`}`;
+  $('#back').onclick = admin; wireCopy(app);
+  $('#sq').oninput = e => { const q = e.target.value.toLowerCase(); app.querySelectorAll('.sumrow').forEach(x => x.hidden = q && !x.dataset.s.includes(q)); };
+  app.querySelectorAll('#sl [data-l]').forEach(b => b.onclick = () => { SUMLANG = b.dataset.l; summaries(); });
 }
 
 // ---------- admin: question bank (manual add / edit / remove) ----------

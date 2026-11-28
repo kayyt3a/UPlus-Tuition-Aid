@@ -217,3 +217,6 @@ main.doc{max-width:720px}main.doc h2{margin-top:26px}main.doc li{margin:6px 0}ma
 .badge.muted-badge{background:var(--accent-l);color:var(--accent-t)}.badge.muted-badge:empty{display:none}
 .lrow:disabled{cursor:default;opacity:.7}.lrow:disabled:hover{background:none}
 .bans.disputed{color:var(--bad)}
+.sumtext{width:100%;font-family:inherit!important;font-size:.9rem!important;line-height:1.5;white-space:pre-wrap;margin-top:8px}
+.sumrow{padding:12px 18px;margin-bottom:10px}.sumrow details{margin-top:6px}.sumrow summary{cursor:pointer}
+.childhead{display:flex;align-items:baseline;gap:10px}
