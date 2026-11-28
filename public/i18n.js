@@ -175,4 +175,10 @@ window.ZH = {
   "Nothing to review right now. Questions you get wrong will appear here.": "目前没有需要复习的题。做错的题会出现在这里。",
   "{n} questions left in My mistakes. Come back on another day to clear them.": "错题本还剩 {n} 道题。换一天再来练习就能清除。",
   "Your mistakes deck is empty. Well done!": "错题本已清空,太棒了!",
+  "{n} are hidden because a second AI check got a different answer. Choose the right one.": "其中 {n} 道题因第二次 AI 核对得到不同答案而暂时隐藏,请选择正确答案。",
+  "Two AI checks disagree: hidden from students until you choose": "两次 AI 核对结果不一致:在您选择之前对学生隐藏",
+  "AI answer, double-checked": "AI 答案,已二次核对",
+  "Second check": "第二次核对",
+  "Use first answer": "采用第一个答案",
+  "Use second answer": "采用第二个答案",
 };

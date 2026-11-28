@@ -18,7 +18,7 @@ if (!db.prepare("SELECT v FROM meta WHERE k='seeded'").get()) { // one-off: load
 let DATA, QMAP, LIVE = new Set();
 function loadQuestions() {
   const rows = db.prepare('SELECT data, archived FROM questions').all().map(r => ({ q: JSON.parse(r.data), arch: r.archived }));
-  const active = rows.filter(r => !r.arch && !(r.q.imp && r.q.imp.needsFix)).map(r => r.q); // incomplete imports stay hidden until the admin fixes them
+  const active = rows.filter(r => !r.arch && !(r.q.imp && (r.q.imp.needsFix || r.q.imp.disputed))).map(r => r.q); // incomplete or disputed imports stay hidden until the admin deals with them
   DATA = { yearGroups: [...new Set([...BASE.yearGroups, ...active.map(q => q.year)])].sort(), questions: active };
   QMAP = Object.fromEntries(rows.map(r => [r.q.id, r.q])); // includes removed questions so old results still map to a topic
   LIVE = new Set(active.map(q => q.id));
@@ -227,6 +227,7 @@ async function api(req, res, url) {
       let buf; try { buf = await rawBody(req, 30 * 1024 * 1024); } catch (e) { return json(res, 413, { error: 'File too large (max 30 MB). Split the booklet into smaller parts.' }); }
       let items; try { items = await extract.extract({ buffer: buf, mime, year, subject }); } catch (e) { return json(res, 502, { error: e.message }); }
       if (!items.length) return json(res, 400, { error: 'No questions were found in this file.' });
+      await extract.verify(items); // F1: second, independent check of answers Claude wrote itself
       const r = imports.saveImport(db, { name: g('name') || 'Booklet', year, subject, items }); loadQuestions(); return json(res, 200, r);
     }
     if (p === '/api/admin/imports' && m === 'GET') return json(res, 200, { imports: imports.listImports(db), years: DATA.yearGroups });
@@ -238,6 +239,8 @@ async function api(req, res, url) {
       return json(res, 200, { ...r, years: DATA.yearGroups, subjects: uniq('subject'), topics: uniq('topic') }); }
     const ck = /^\/api\/admin\/questions\/([\w-]+)\/checked$/.exec(p);
     if (ck && m === 'POST') { if (!imports.markChecked(db, ck[1])) return json(res, 404, { error: 'Not found' }); loadQuestions(); return json(res, 200, { ok: 1 }); }
+    const us = /^\/api\/admin\/questions\/([\w-]+)\/use-second$/.exec(p);
+    if (us && m === 'POST') { if (!imports.useSecond(db, us[1])) return json(res, 404, { error: 'Not found' }); loadQuestions(); return json(res, 200, { ok: 1 }); }
     const valid = imports.isComplete;
     const normQ = x => ({ year: String(x.year || '').trim().slice(0, 30), subject: String(x.subject || '').trim().slice(0, 40), topic: String(x.topic || '').trim().slice(0, 60),
       type: ['mc', 'short', 'written'].includes(x.type) ? x.type : 'short', q: String(x.q || '').trim().slice(0, 4000),

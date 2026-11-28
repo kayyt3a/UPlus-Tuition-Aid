@@ -216,3 +216,4 @@ main.doc{max-width:720px}main.doc h2{margin-top:26px}main.doc li{margin:6px 0}ma
 .reports .acts{margin-top:8px}.reports .editbox{margin-top:10px}
 .badge.muted-badge{background:var(--accent-l);color:var(--accent-t)}.badge.muted-badge:empty{display:none}
 .lrow:disabled{cursor:default;opacity:.7}.lrow:disabled:hover{background:none}
+.bans.disputed{color:var(--bad)}

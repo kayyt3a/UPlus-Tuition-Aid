@@ -483,14 +483,14 @@ async function importScreen(err, note) {
         <div class="ibar ${up ? '' : 'ind'}"><i style="width:${up ? Math.round(pct * 100) : 100}%"></i></div>
         <div class="muted">${esc(t('Time so far: {t}', { t: Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') }))} · ${t('This usually takes 1–3 minutes. Please keep this page open.')}</div></div></div>`; };
     const tick = setInterval(paint, 1000), done = () => { clearInterval(tick); busy = false; removeEventListener('beforeunload', warn); };
-    let last = null, added = 0, fix = 0;
+    let last = null, added = 0, fix = 0, disp = 0;
     for (fi = 0; fi < files.length; fi++) {
       const f = files[fi]; pct = 0; paint();
-      try { const j = await send(f, new URLSearchParams({ year, subject, name: f.name }), p => { pct = p; paint(); }); last = j.batch; added += j.added; fix += j.needsFix; }
+      try { const j = await send(f, new URLSearchParams({ year, subject, name: f.name }), p => { pct = p; paint(); }); last = j.batch; added += j.added; fix += j.needsFix; disp += j.disputed || 0; }
       catch (e) { done(); return importScreen(`${f.name}: ${e.message}`); }
     }
     done();
-    const msg = t('{n} questions added. They are live for students now.', { n: added }) + (fix ? ' ' + t('{n} are incomplete and hidden from students until you fix them.', { n: fix }) : '');
+    const msg = t('{n} questions added. They are live for students now.', { n: added }) + (fix ? ' ' + t('{n} are incomplete and hidden from students until you fix them.', { n: fix }) : '') + (disp ? ' ' + t('{n} are hidden because a second AI check got a different answer. Choose the right one.', { n: disp }) : '');
     if (files.length === 1 && last) { IMP = { batch: last, filter: 'all', note: msg }; return bookletView(last); }
     importScreen(null, msg);
   };
@@ -504,16 +504,17 @@ async function bookletView(batch) {
   let r; try { r = await api('/admin/imports/' + encodeURIComponent(batch)); } catch { return importScreen(); }
   if (IMP.batch !== batch) IMP = { batch, filter: 'all', note: '' };
   const note = IMP.note; IMP.note = '';
-  const typeName = Object.fromEntries(TYPES()), marked = q => q.imp.aiAnswer || q.imp.figure || q.imp.needsFix;
+  const typeName = Object.fromEntries(TYPES()), marked = q => q.imp.aiAnswer || q.imp.figure || q.imp.needsFix || q.imp.disputed;
   const nMarked = r.questions.filter(marked).length, shown = IMP.filter === 'marked' ? r.questions.filter(marked) : r.questions;
   const groups = []; shown.forEach(q => { let g = groups.find(x => x.subject === q.subject && x.topic === q.topic); if (!g) groups.push(g = { subject: q.subject, topic: q.topic, qs: [] }); g.qs.push(q); });
   const answerLine = q => `<div class="bans"><b>${t('Answer')}:</b> ${mx((q.answer || []).join(' / ')) || '—'}</div>`;
   const card = q => `<div class="panel bq" data-id="${esc(q.id)}">
-    <div>${q.imp.needsFix ? `<span class="tag bad">${t('Incomplete: hidden from students until fixed')}</span> ` : ''}${q.imp.aiAnswer ? `<span class="tag warn">${t('Answer written by AI: check it')}</span> ` : ''}${q.imp.figure ? `<span class="tag warn">${t('Refers to a diagram')}</span> ` : ''}${q.imp.page ? `<span class="tag">${esc(t('Page {n}', { n: q.imp.page }))}</span> ` : ''}<span class="tag">${typeName[q.type] || esc(q.type)}</span></div>
+    <div>${q.imp.needsFix ? `<span class="tag bad">${t('Incomplete: hidden from students until fixed')}</span> ` : ''}${q.imp.disputed && !q.imp.needsFix ? `<span class="tag bad">${t('Two AI checks disagree: hidden from students until you choose')}</span> ` : q.imp.aiAnswer && q.imp.verified ? `<span class="tag good">${t('AI answer, double-checked')}</span> ` : q.imp.aiAnswer ? `<span class="tag warn">${t('Answer written by AI: check it')}</span> ` : ''}${q.imp.figure ? `<span class="tag warn">${t('Refers to a diagram')}</span> ` : ''}${q.imp.page ? `<span class="tag">${esc(t('Page {n}', { n: q.imp.page }))}</span> ` : ''}<span class="tag">${typeName[q.type] || esc(q.type)}</span></div>
     <div class="qtext">${mx(q.q)}</div>
     ${q.type === 'mc' ? `<ol class="bopts" type="A">${(q.options || []).map(o => `<li class="${(q.answer || []).includes(o) ? 'right' : ''}">${mx(o)}</li>`).join('')}</ol>${(q.options || []).includes((q.answer || [])[0]) ? '' : answerLine(q)}` : answerLine(q)}
+    ${q.imp.disputed && !q.imp.needsFix ? `<div class="bans disputed"><b>${t('Second check')}:</b> ${mx(q.imp.disputed)}</div>` : ''}
     ${q.explain ? `<div class="muted"><b>${t('Explanation')}:</b> ${mx(q.explain)}</div>` : ''}
-    <div class="bact"><button class="btn small secondary" data-a="edit">${t('Edit')}</button>${q.imp.aiAnswer && !q.imp.needsFix ? `<button class="btn small secondary" data-a="ok">${t('Answer is correct')}</button>` : ''}<button class="btn small ghost" data-a="del">${t('Remove')}</button></div></div>`;
+    <div class="bact"><button class="btn small secondary" data-a="edit">${t('Edit')}</button>${q.imp.disputed && !q.imp.needsFix ? `<button class="btn small" data-a="ok">${t('Use first answer')}</button><button class="btn small" data-a="use2">${t('Use second answer')}</button>` : q.imp.aiAnswer && !q.imp.needsFix ? `<button class="btn small secondary" data-a="ok">${t('Answer is correct')}</button>` : ''}<button class="btn small ghost" data-a="del">${t('Remove')}</button></div></div>`;
   app.innerHTML = `<button class="btn small ghost" id="back">← ${t('All booklets')}</button>
     <div class="head"><p class="eyebrow">${t('Imported booklet')}</p><h1>${esc(bookletName(r.name))}</h1><p class="muted" style="margin-top:6px">${esc(when(r.created))} · ${esc(yl(r.year))} · ${t('{n} questions', { n: r.questions.length })}</p></div>
     <div class="panel bmanage"><label style="margin-top:0">${t('Year group for this whole booklet')}</label><div class="bact"><input type="text" id="by" list="dl-y" value="${esc(r.year)}" style="max-width:180px">
@@ -534,6 +535,7 @@ async function bookletView(batch) {
   app.querySelectorAll('.bq').forEach(row => { const id = row.dataset.id, q = r.questions.find(x => x.id === id);
     row.querySelector('[data-a=del]').onclick = async () => { if (confirm(t('Remove this question? Students will no longer see it, but past results are kept.'))) { try { await api('/admin/questions/' + id, { method: 'DELETE', body: {} }); bookletView(batch); } catch (e) { alert(e.message); } } };
     const ok = row.querySelector('[data-a=ok]'); if (ok) ok.onclick = async () => { try { await api(`/admin/questions/${id}/checked`, { body: {} }); bookletView(batch); } catch (e) { alert(e.message); } };
+    const u2 = row.querySelector('[data-a=use2]'); if (u2) u2.onclick = async () => { try { await api(`/admin/questions/${id}/use-second`, { body: {} }); bookletView(batch); } catch (e) { alert(e.message); } };
     row.querySelector('[data-a=edit]').onclick = () => { row.innerHTML = qForm(q); wireForm(row, async d => { await api('/admin/questions/' + id, { method: 'PATCH', body: d }); bookletView(batch); }, () => bookletView(batch)); }; });
 }
 boot();

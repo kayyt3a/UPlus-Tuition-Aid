@@ -8,6 +8,8 @@ function toQuestion(x, batch, order, id = 'imp-' + crypto.randomBytes(5).toStrin
   const q = { id, year: x.year, subject: x.subject, topic: x.topic, type: x.type, q: x.q, answer: x.answer || [], explain: x.explain || '' };
   if (x.type === 'mc') q.options = x.options || [];
   q.imp = { batch, order, page: +x.page || null, aiAnswer: !x.answerFromBooklet, figure: !!x.hasFigure, needsFix: !isComplete(q) };
+  if (x.verified) q.imp.verified = true; // a second, independent AI check agreed
+  if (x.disputed) q.imp.disputed = x.disputed; // the second check got a different answer: hidden until the admin chooses
   return q;
 }
 
@@ -15,15 +17,15 @@ function saveImport(db, { name, year, subject, items, now = Date.now() }) {
   const batch = 'b' + now + '-' + crypto.randomBytes(3).toString('hex');
   return tx(db, () => {
     db.prepare('INSERT INTO imports(batch,name,year,subject,created) VALUES(?,?,?,?,?)').run(batch, String(name || 'Booklet').slice(0, 120), year, subject || '', now);
-    const ins = db.prepare('INSERT INTO questions(id,data,archived) VALUES(?,?,0)'); let needsFix = 0;
-    items.forEach((x, i) => { const q = toQuestion(x, batch, i); if (q.imp.needsFix) needsFix++; ins.run(q.id, JSON.stringify(q)); });
-    return { batch, added: items.length, needsFix };
+    const ins = db.prepare('INSERT INTO questions(id,data,archived) VALUES(?,?,0)'); let needsFix = 0, disputed = 0;
+    items.forEach((x, i) => { const q = toQuestion(x, batch, i); if (q.imp.needsFix) needsFix++; else if (q.imp.disputed) disputed++; ins.run(q.id, JSON.stringify(q)); });
+    return { batch, added: items.length, needsFix, disputed };
   });
 }
 
 function listImports(db) {
   const agg = {};
-  db.prepare(`SELECT json_extract(data,'$.imp.batch') b, COUNT(*) n, SUM(json_extract(data,'$.imp.aiAnswer') OR json_extract(data,'$.imp.figure') OR json_extract(data,'$.imp.needsFix')) mk
+  db.prepare(`SELECT json_extract(data,'$.imp.batch') b, COUNT(*) n, SUM(json_extract(data,'$.imp.aiAnswer') OR json_extract(data,'$.imp.figure') OR json_extract(data,'$.imp.needsFix') OR json_extract(data,'$.imp.disputed') IS NOT NULL) mk
     FROM questions WHERE archived=0 AND json_extract(data,'$.imp.batch') IS NOT NULL GROUP BY b`).all().forEach(r => agg[r.b] = r);
   return db.prepare('SELECT * FROM imports ORDER BY created DESC').all().map(i => ({ ...i, count: (agg[i.batch] || {}).n || 0, marked: (agg[i.batch] || {}).mk || 0 }));
 }
@@ -35,12 +37,12 @@ function getImport(db, batch) {
 }
 
 // Saving an edit means the admin has looked at the question, so it is no longer "AI answer, unchecked" or incomplete.
-const mergeEdit = (existing, next) => existing && existing.imp ? { ...next, imp: { ...existing.imp, aiAnswer: false, needsFix: false } } : next;
+const mergeEdit = (existing, next) => { if (!(existing && existing.imp)) return next; const imp = { ...existing.imp, aiAnswer: false, needsFix: false }; delete imp.disputed; return { ...next, imp }; };
 
 function markChecked(db, id) {
   const r = db.prepare('SELECT data FROM questions WHERE id=?').get(id); if (!r) return false;
   const q = JSON.parse(r.data); if (!q.imp) return false;
-  q.imp.aiAnswer = false; db.prepare('UPDATE questions SET data=? WHERE id=?').run(JSON.stringify(q), id); return true;
+  q.imp.aiAnswer = false; delete q.imp.disputed; db.prepare('UPDATE questions SET data=? WHERE id=?').run(JSON.stringify(q), id); return true; // keeps the first answer
 }
 
 function migrateDrafts(db) {
@@ -67,4 +69,12 @@ function removeImport(db, batch) { // questions are archived, not deleted, so ol
   return tx(db, () => { const n = db.prepare('UPDATE questions SET archived=1 ' + inBatch).run(batch).changes; db.prepare('DELETE FROM imports WHERE batch=?').run(batch); return n; });
 }
 
-module.exports = { ensureSchema, isComplete, saveImport, listImports, getImport, mergeEdit, markChecked, migrateDrafts, setYear, removeImport };
+// The admin picks the second check's answer instead of the first.
+function useSecond(db, id) {
+  const r = db.prepare('SELECT data FROM questions WHERE id=?').get(id); if (!r) return false;
+  const q = JSON.parse(r.data); if (!q.imp || !q.imp.disputed) return false;
+  if (q.type === 'mc' && !(q.options || []).includes(q.imp.disputed)) return false;
+  q.answer = [q.imp.disputed]; q.imp.aiAnswer = false; delete q.imp.disputed;
+  db.prepare('UPDATE questions SET data=? WHERE id=?').run(JSON.stringify(q), id); return true;
+}
+module.exports = { useSecond, ensureSchema, isComplete, saveImport, listImports, getImport, mergeEdit, markChecked, migrateDrafts, setYear, removeImport };

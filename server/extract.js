@@ -52,4 +52,40 @@ async function extract({ buffer, mime, year, subject }) {
   if (!r.ok) { const msg = (j.error && j.error.message) || ''; console.error('extract: HTTP', r.status, msg); throw new Error(friendly(r.status, msg)); }
   return parseResponse((j.content || []).map(c => c.text || '').join(''), { year, subject });
 }
-module.exports = { PROMPT, parseResponse, extract, friendly };
+
+// ---- Second check (F1): questions whose answer Claude wrote itself are solved again, independently, without seeing the first answer.
+const VERIFY_PROMPT = `Solve each question below independently. They come from a primary-school selective-entry practice booklet. Work carefully.
+Reply with ONLY a JSON array: [{"i": <number>, "answer": "<your final answer>"}].
+For multiple choice, "answer" must be exactly the text of one option. For other questions give only the final answer (a number with units if needed, a word or a short phrase).
+If a question cannot be answered without a missing diagram, use "answer": null.`;
+const { normalize } = require('./mark');
+function toNumber(x) { // "3/4", "2 3/4", "0.75", "75%", "$12", "24 cm²" -> number, or null
+  const s = String(x).trim().toLowerCase().replace(/[£$,]/g, '').replace(/\s*(cm²|cm2|cm|m²|km|kg|g|ml|l|mm|m|%|degrees|°)$/, '').trim();
+  let m; if ((m = /^(-?\d+)\s+(\d+)\/(\d+)$/.exec(s))) return +m[1] + (m[1].startsWith('-') ? -1 : 1) * m[2] / m[3];
+  if ((m = /^(-?\d+)\/(\d+)$/.exec(s))) return +m[2] ? m[1] / m[2] : null;
+  return /^-?\d+(\.\d+)?$/.test(s) ? +s : null;
+}
+function sameAnswer(item, other) {
+  const o = String(other).trim(); if (!o) return false;
+  if (item.type === 'mc') return item.answer.some(a => a.trim() === o);
+  return item.answer.some(a => { if (normalize(a) === normalize(o)) return true; const x = toNumber(a), y = toNumber(o); return x !== null && y !== null && Math.abs(x - y) < 1e-9; });
+}
+async function verify(items) {
+  const todo = items.map((x, i) => ({ x, i })).filter(({ x }) => !x.answerFromBooklet && (x.type === 'mc' || x.type === 'short') && x.answer.length && x.answer[0]);
+  const out = { checked: 0, disputed: 0 };
+  if (!todo.length || !process.env.ANTHROPIC_API_KEY) return out;
+  let text = '';
+  try { const r = await fetch((process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com') + '/v1/messages', { method: 'POST', signal: AbortSignal.timeout(5 * 60e3),
+      headers: { 'content-type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model: process.env.EXTRACT_MODEL || 'claude-sonnet-5-5', max_tokens: Math.min(16000, 1000 + todo.length * 80),
+        messages: [{ role: 'user', content: VERIFY_PROMPT + '\n\n' + JSON.stringify(todo.map(({ x, i }) => ({ i, type: x.type, question: x.q, ...(x.type === 'mc' ? { options: x.options } : {}) }))) }] }) });
+    if (!r.ok) { console.error('verify: HTTP', r.status); return out; }
+    const j = await r.json(); text = (j.content || []).map(c => c.text || '').join(''); }
+  catch (e) { console.error('verify:', e.message); return out; } // the import still succeeds; the answers just keep their "check it" marker
+  let arr = []; try { arr = JSON.parse(text.slice(text.indexOf('['), text.lastIndexOf(']') + 1)); } catch {}
+  const second = {}; (Array.isArray(arr) ? arr : []).forEach(a => { if (a && Number.isInteger(a.i) && a.answer != null && String(a.answer).trim()) second[a.i] = String(a.answer).trim().slice(0, 200); });
+  for (const { x, i } of todo) { if (!(i in second)) continue; out.checked++;
+    if (sameAnswer(x, second[i])) x.verified = true; else { x.disputed = second[i]; out.disputed++; } }
+  return out;
+}
+module.exports = { PROMPT, parseResponse, extract, friendly, verify, sameAnswer, toNumber, VERIFY_PROMPT };
