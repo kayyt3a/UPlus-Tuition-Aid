@@ -21,10 +21,11 @@ exports.normalize = norm;
 exports.markSimple = (q, given) => q.answer.some(a => norm(a) === norm(given));
 // image: optional data URL (jpeg/png/webp) of the child's handwritten working. Never stored, only sent for marking.
 exports.parseImage = d => { const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(d || ''); return m && m[2].length < 5.5e6 ? { media_type: m[1], data: m[2] } : null; };
-exports.aiMark = async (q, given, image, lang) => {
+exports.aiMark = async (q, given, image, lang, qImage) => {
   if (!process.env.ANTHROPIC_API_KEY) return null; // caller falls back to self-mark
   const content = [];
-  if (image) content.push({ type: 'image', source: { type: 'base64', media_type: image.media_type, data: image.data } });
+  if (qImage) content.push({ type: 'text', text: 'Picture that is part of the question:' }, { type: 'image', source: { type: 'base64', media_type: qImage.media_type, data: qImage.data } });
+  if (image) content.push({ type: 'text', text: "The student's work:" }, { type: 'image', source: { type: 'base64', media_type: image.media_type, data: image.data } });
   content.push({ type: 'text', text: `${q.year} ${q.subject}\nQuestion: ${q.q}\nModel answer: ${q.answer[0]}\n` +
     (image ? 'The attached image shows the student\'s handwritten answer or working (a photo of paper, or drawn on a touch screen).\n' : '') + `<student_typed_answer>${String(given || '').slice(0, 1500) || '(none)'}</student_typed_answer>` });
   const j = await limited(() => post({ model: process.env.MARK_MODEL || 'claude-sonnet-5-5', max_tokens: 400,

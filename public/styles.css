@@ -220,3 +220,8 @@ main.doc{max-width:720px}main.doc h2{margin-top:26px}main.doc li{margin:6px 0}ma
 .sumtext{width:100%;font-family:inherit!important;font-size:.9rem!important;line-height:1.5;white-space:pre-wrap;margin-top:8px}
 .sumrow{padding:12px 18px;margin-bottom:10px}.sumrow details{margin-top:6px}.sumrow summary{cursor:pointer}
 .childhead{display:flex;align-items:baseline;gap:10px}
+
+/* question pictures */
+.qimg{display:block;max-width:100%;max-height:360px;margin:0 0 16px;border:1px solid var(--line);border-radius:var(--r-s);background:#fff}.qimg.small{max-height:140px;margin:8px 0}
+.imgfield{border:1.5px dashed var(--line2);border-radius:var(--r-s);padding:10px 12px}.imgfield .imgprev img{display:block;max-width:100%;max-height:220px;margin-bottom:8px;border-radius:6px;background:#fff}
+.imgfield p{margin:6px 0 0;font-size:.8rem}label.filebtn{display:inline-flex;text-transform:none;letter-spacing:0;margin:0;font-size:.82rem;color:var(--ink);cursor:pointer}

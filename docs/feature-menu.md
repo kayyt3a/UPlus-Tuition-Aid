@@ -5,6 +5,8 @@ A menu to choose from, not a plan to build everything. Each item has an ID so yo
 **Effort:** S = small (hours), M = medium (a day or two of build and test), L = large (several days, or needs outside setup/approvals).
 **Value:** ★★★ = big difference for families or the business, ★ = nice to have.
 
+Done 28 Nov: D2 "Marked wrong?", A2 My mistakes, F1 second check of AI answers, C1 weekly WeChat summaries, A1 pictures in questions.
+
 Already done (26 Nov): password change, admin-made reset links (sent on WeChat), extra admin accounts, rename/remove a child, delete account, privacy notice + consent at signup, families search and filters, backup download, security headers, automatic tests on every push.
 
 ---

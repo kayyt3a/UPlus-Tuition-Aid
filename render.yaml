@@ -21,6 +21,8 @@ services:
         value: /var/data/uplus.db
       - key: BACKUP_DIR
         value: /var/data/backups
+      - key: IMAGE_DIR         # question pictures
+        value: /var/data/images
       - key: TRUST_PROXY       # Render adds the real client address to X-Forwarded-For
         value: "1"
       - key: ADMIN_EMAIL       # creates your admin on first start (no demo accounts in production)

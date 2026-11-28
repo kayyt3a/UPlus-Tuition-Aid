@@ -1,6 +1,6 @@
 const http = require('http'), fs = require('fs'), path = require('path');
 // Values pasted into hosting dashboards often carry a stray space or newline; strip them so passwords, codes and keys still work.
-for (const k of ['ADMIN_EMAIL', 'ADMIN_PASSWORD', 'SIGNUP_CODE', 'ANTHROPIC_API_KEY', 'NODE_ENV', 'DB_FILE', 'BACKUP_DIR', 'PUBLIC_URL']) if (process.env[k] != null) process.env[k] = process.env[k].trim();
+for (const k of ['ADMIN_EMAIL', 'ADMIN_PASSWORD', 'SIGNUP_CODE', 'ANTHROPIC_API_KEY', 'NODE_ENV', 'DB_FILE', 'BACKUP_DIR', 'PUBLIC_URL', 'IMAGE_DIR']) if (process.env[k] != null) process.env[k] = process.env[k].trim();
 const db = require('./db'), auth = require('./auth'), mark = require('./mark'), stats = require('./stats'), mistakes = require('./mistakes'), summary = require('./summary');
 const BASE = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'questions.json'), 'utf8'));
 try { db.exec('ALTER TABLE questions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0'); } catch {}
@@ -46,6 +46,13 @@ const origin = req => process.env.PUBLIC_URL ? process.env.PUBLIC_URL.replace(/\
   : `${process.env.TRUST_PROXY && req.headers['x-forwarded-proto'] ? String(req.headers['x-forwarded-proto']).split(',')[0].trim() : (SECURE ? 'https' : 'http')}://${req.headers.host}`;
 const resetLink = (req, userId) => `${origin(req)}/#reset=${auth.createReset(userId)}`;
 const PUB = path.join(__dirname, '..', 'public');
+// Question pictures live next to the database (on the persistent disk in production).
+const IMAGE_DIR = process.env.IMAGE_DIR || path.join(path.dirname(process.env.DB_FILE || path.join(__dirname, '..', 'uplus.db')), 'images');
+const IMG_RE = /^[a-f0-9]{32}\.(png|jpg|webp)$/;
+const imgType = buf => buf[0] === 0x89 && buf.toString('ascii', 1, 4) === 'PNG' ? 'png' : buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff ? 'jpg'
+  : buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP' ? 'webp' : null; // check the file itself, not just its claimed type
+const imgFile = name => IMG_RE.test(name || '') && fs.existsSync(path.join(IMAGE_DIR, name)) ? name : undefined;
+const imgData = name => { const f = imgFile(name); return f ? { media_type: { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' }[f.split('.').pop()], data: fs.readFileSync(path.join(IMAGE_DIR, f)).toString('base64') } : null; };
 const today = () => new Date().toISOString().slice(0, 10);
 const strip = ({ answer, explain, imp, ...q }) => q;
 
@@ -84,7 +91,7 @@ function pickQuestions(child, { year, subject, topic, n }) {
 
 async function api(req, res, url) {
   const p = url.pathname, m = req.method, user = auth.userFromCookie(req.headers.cookie);
-  const b = (m === 'POST' || m === 'PATCH') && p !== '/api/admin/import' ? await body(req, p === '/api/answer' ? 7e6 : 1e5) : {};
+  const b = (m === 'POST' || m === 'PATCH') && p !== '/api/admin/import' && p !== '/api/admin/images' ? await body(req, p === '/api/answer' ? 7e6 : 1e5) : {};
   if (p === '/api/config') return json(res, 200, { demo: DEMO });
   if (p === '/api/signup' && m === 'POST') {
     if (limited('su:' + clientIp(req), 15, 3600e3)) return json(res, 429, { error: TOO_MANY });
@@ -202,6 +209,12 @@ async function api(req, res, url) {
       return json(res, 200, { families: fams.map(f => { const lang = force || f.lang || 'en';
         return { id: f.id, name: f.name, email: f.email, lang, children: db.prepare('SELECT * FROM children WHERE user_id=? ORDER BY id').all(f.id).map(c => ({ id: c.id, name: c.name, ...weeklyFor(c, lang, req) })) }; }).filter(f => f.children.length) });
     }
+    if (p === '/api/admin/images' && m === 'POST') {
+      let buf; try { buf = await rawBody(req, 5 * 1024 * 1024); } catch { return json(res, 413, { error: 'That picture is too large (max 5 MB).' }); }
+      const ext = imgType(buf); if (!ext) return json(res, 400, { error: 'Use a PNG, JPEG or WebP picture.' });
+      const name = crypto.randomBytes(16).toString('hex') + '.' + ext; fs.mkdirSync(IMAGE_DIR, { recursive: true }); fs.writeFileSync(path.join(IMAGE_DIR, name), buf);
+      return json(res, 200, { name });
+    }
     if (p === '/api/admin/reset-link' && m === 'POST') { const u = db.prepare('SELECT id FROM users WHERE id=?').get(b.userId); if (!u) return json(res, 404, { error: 'Not found' });
       return json(res, 200, { link: resetLink(req, u.id), hours: 48 }); }
     const fd = /^\/api\/admin\/families\/(\d+)\/delete$/.exec(p);
@@ -256,7 +269,7 @@ async function api(req, res, url) {
     const normQ = x => ({ year: String(x.year || '').trim().slice(0, 30), subject: String(x.subject || '').trim().slice(0, 40), topic: String(x.topic || '').trim().slice(0, 60),
       type: ['mc', 'short', 'written'].includes(x.type) ? x.type : 'short', q: String(x.q || '').trim().slice(0, 4000),
       options: (Array.isArray(x.options) ? x.options : []).map(o => String(o).trim()).filter(Boolean).slice(0, 8),
-      answer: (Array.isArray(x.answer) ? x.answer : []).map(a => String(a).trim()).filter(Boolean), explain: String(x.explain || '').trim().slice(0, 1000) });
+      answer: (Array.isArray(x.answer) ? x.answer : []).map(a => String(a).trim()).filter(Boolean), explain: String(x.explain || '').trim().slice(0, 1000), img: imgFile(x.img) });
     const qErr = x => !(x.year && x.subject && x.topic) ? 'Year group, subject and topic are required.' : !valid(x) ? (x.type === 'mc' ? 'Multiple choice needs 2+ options and the answer must match one option exactly.' : 'Add a question and an answer first.') : null;
     const store = (id, x) => { if (x.type !== 'mc') delete x.options; db.prepare('INSERT OR REPLACE INTO questions(id,data,archived) VALUES(?,?,0)').run(id, JSON.stringify(imports.mergeEdit(QMAP[id], { id, ...x }))); loadQuestions(); };
     if (p === '/api/admin/questions' && m === 'GET') {
@@ -297,7 +310,7 @@ async function api(req, res, url) {
       else { const img = mark.parseImage(b.image); if (b.image && !img) return json(res, 400, { error: 'That photo could not be used. Try taking it again.' });
         if (!img && !String(b.given || '').trim()) return json(res, 400, { error: 'Add a photo of your working or type your answer.' });
         if (limited('ai:' + c.id, 40, 60e3)) return json(res, 429, { error: 'You are submitting very quickly. Please wait a moment and try again.' });
-        let r = null; try { r = await mark.aiMark(q, b.given || '', img, b.lang === 'zh' ? 'zh' : 'en'); } catch (e) { if (e.busy) return json(res, 503, { error: 'Server is busy marking other answers. Please try again in a moment.' }); }
+        let r = null; try { r = await mark.aiMark(q, b.given || '', img, b.lang === 'zh' ? 'zh' : 'en', imgData(q.img)); } catch (e) { if (e.busy) return json(res, 503, { error: 'Server is busy marking other answers. Please try again in a moment.' }); }
         if (!r) return json(res, 200, { needsSelfMark: true, answer: q.answer[0], explain: q.explain });
         if (!r.readable) return json(res, 200, { unreadable: true, feedback: r.feedback || 'I could not read that photo. Please retake it in good light, with the whole page in view.' });
         correct = r.correct; feedback = r.feedback; }
@@ -342,6 +355,9 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   try {
     if (url.pathname === '/healthz') { db.prepare('SELECT 1').get(); return json(res, 200, { ok: 1 }); }
+    const im = /^\/img\/([^/]+)$/.exec(url.pathname);
+    if (im) { if (!auth.userFromCookie(req.headers.cookie)) return json(res, 401, { error: 'Please log in.' }); const f = imgFile(im[1]); if (!f) return json(res, 404, { error: 'Not found' });
+      res.writeHead(200, { 'content-type': { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' }[f.split('.').pop()], 'cache-control': 'private, max-age=31536000, immutable' }); return fs.createReadStream(path.join(IMAGE_DIR, f)).pipe(res); }
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
     let f = path.join(PUB, url.pathname === '/' ? 'index.html' : url.pathname);
     if (!f.startsWith(PUB) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) f = path.join(PUB, 'index.html');

@@ -228,7 +228,7 @@ function question() {
     <div class="pbar"><i style="width:${S.i / S.qs.length * 100}%"></i></div>
     ${S.mode === 'mock' ? `<span class="timer" id="timer">${fmt(Math.ceil((S.deadline - Date.now()) / 1000))}</span>` : `<span class="cnt">${S.i + 1} / ${S.qs.length}</span>`}</div>
     <div class="qcard ${S.mode === 'blitz' ? 'blitz' : ''}"><div class="qmeta">${esc(sl(q.subject))} · ${esc(q.topic)}${S.mode === 'mock' ? ` · ${t('{i} of {n}', { i: S.i + 1, n: S.qs.length })}` : ''}</div>
-    <div class="q-text">${mx(q.q)}</div>${body}<div id="fb"></div></div>`;
+    <div class="q-text">${mx(q.q)}</div>${q.img ? `<img class="qimg" src="/img/${esc(q.img)}" alt="${t('Question picture')}">` : ''}${body}<div id="fb"></div></div>`;
   $('#quit').onclick = () => { if (confirm(t('Leave this practice? Your answers so far are saved.'))) { clearInterval(S.tick); S = null; home(); } };
   if (q.type === 'mc') { app.querySelectorAll('.opt').forEach(b => b.onclick = () => submit(q, b.dataset.o, b)); return; }
   const setMode = m => { S.input = m; LS.set(key, m);
@@ -267,6 +267,14 @@ function makePad(host, h) {
   const hasInk = () => strokes.some(st => !st.eraser);
   return { hasInk, export: () => { if (!hasInk()) return null; const f = Math.min(1, 1400 / cv.width), o = document.createElement('canvas'); o.width = Math.round(cv.width * f); o.height = Math.round(cv.height * f);
     o.getContext('2d').drawImage(cv, 0, 0, o.width, o.height); return o.toDataURL('image/jpeg', 0.85); } };
+}
+// Question pictures: white background (screenshots are often transparent), at most 1600px, JPEG.
+async function prepImage(file) {
+  const url = URL.createObjectURL(file);
+  try { const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error(t('That picture could not be used.'))); i.src = url; });
+    const sc = Math.min(1, 1600 / Math.max(img.width, img.height)), c = document.createElement('canvas'); c.width = Math.round(img.width * sc); c.height = Math.round(img.height * sc);
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+    return await new Promise(ok => c.toBlob(ok, 'image/jpeg', 0.9)); } finally { URL.revokeObjectURL(url); }
 }
 // Shrink a phone photo (often 5MB+) to a ~300KB JPEG before upload.
 async function shrink(file) {
@@ -412,6 +420,9 @@ const qForm = (d, f) => `<div class="row"><div><label>${t('Year group')}</label>
   <div><label>${t('Topic')}</label><input type="text" data-f="topic" list="dl-t" value="${esc(d.topic)}"></div>
   <div><label>${t('Question type')}</label><select data-f="type">${TYPES().map(([k, l]) => `<option value="${k}" ${k === d.type ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
   <label>${t('Question')}</label><textarea data-f="q" rows="3">${esc(d.q)}</textarea>
+  <label>${t('Picture (optional)')}</label><div class="imgfield" data-img="${esc(d.img || '')}"><div class="imgprev">${d.img ? `<img src="/img/${esc(d.img)}" alt="">` : ''}</div>
+    <div class="bact"><label class="btn small secondary filebtn">${t('Add picture')}<input type="file" accept="image/*" hidden data-imgfile></label><button type="button" class="btn small ghost" data-imgrm ${d.img ? '' : 'hidden'}>${t('Remove picture')}</button></div>
+    <p class="muted">${t('Tip: take a screenshot of the diagram, then press Ctrl+V (⌘+V on a Mac) anywhere in this form to paste it.')}</p></div>
   <div data-opts><label>${t('Options (one per line, multiple choice only)')}</label><textarea data-f="options" rows="4">${esc((d.options || []).join('\n'))}</textarea></div>
   <label>${t('Correct answer')}<span data-ah="mc"> ${t(' (must match an option exactly)')}</span><span data-ah="other"> ${t(' (separate accepted alternatives with |)')}</span></label><input type="text" data-f="answer" value="${esc((d.answer || []).join(' | '))}">
   <label>${t('Explanation')}</label><input type="text" data-f="explain" value="${esc(d.explain || '')}">
@@ -419,7 +430,15 @@ const qForm = (d, f) => `<div class="row"><div><label>${t('Year group')}</label>
 function wireForm(el, onSave, onCancel) {
   const sync = () => { const mc = el.querySelector('[data-f=type]').value === 'mc'; el.querySelector('[data-opts]').hidden = !mc; el.querySelector('[data-ah=mc]').hidden = !mc; el.querySelector('[data-ah=other]').hidden = mc; };
   el.querySelector('[data-f=type]').onchange = sync; sync();
-  const read = () => { const g = k => el.querySelector(`[data-f=${k}]`).value; return { year: g('year'), subject: g('subject'), topic: g('topic'), type: g('type'), q: g('q'), options: g('options').split('\n'), answer: g('answer').split('|'), explain: g('explain') }; };
+  const f = el.querySelector('.imgfield'), err = () => el.querySelector('.err');
+  const setImg = name => { f.dataset.img = name || ''; f.querySelector('.imgprev').innerHTML = name ? `<img src="/img/${esc(name)}" alt="">` : ''; f.querySelector('[data-imgrm]').hidden = !name; };
+  const up = async file => { if (!file || !/^image\//.test(file.type)) return; err().textContent = t('Uploading picture…');
+    try { const r = await fetch('/api/admin/images', { method: 'POST', headers: { 'content-type': 'image/jpeg' }, body: await prepImage(file) }), j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(t(j.error || 'That picture could not be used.')); setImg(j.name); err().textContent = ''; } catch (e) { err().textContent = e.message; } };
+  f.querySelector('[data-imgfile]').onchange = e => up(e.target.files[0]); f.querySelector('[data-imgrm]').onclick = () => setImg('');
+  el.onpaste = e => { const it = [...((e.clipboardData && e.clipboardData.items) || [])].find(i => i.type.startsWith('image/')); if (it) { e.preventDefault(); up(it.getAsFile()); } };
+  f.ondragover = e => e.preventDefault(); f.ondrop = e => { e.preventDefault(); up(e.dataTransfer.files[0]); };
+  const read = () => { const g = k => el.querySelector(`[data-f=${k}]`).value; return { year: g('year'), subject: g('subject'), topic: g('topic'), type: g('type'), q: g('q'), options: g('options').split('\n'), answer: g('answer').split('|'), explain: g('explain'), img: f.dataset.img }; };
   el.querySelector('[data-a=cancel]').onclick = onCancel;
   el.querySelector('[data-a=save]').onclick = async () => { try { await onSave(read()); } catch (e) { el.querySelector('.err').textContent = e.message; } };
 }
@@ -439,7 +458,7 @@ async function qbank() {
   ${r.samples ? `<div class="panel"><h2>${t('Sample questions')}</h2><p class="muted">${t('The app came with {n} placeholder questions.', { n: r.samples })}</p><button class="btn small secondary" id="rmsamples">${t('Remove all sample questions')}</button></div>` : ''}
   <p class="muted">${r.total === 1 && LANG !== 'zh' ? '1 question' : t('{n} questions', { n: r.total })}${r.total > r.questions.length ? ' · ' + t('Showing the first {n}. Use the filters to narrow down.', { n: r.questions.length }) : ''}</p>
   ${r.questions.length ? r.questions.map(q => `<div class="panel qrow" data-id="${esc(q.id)}"><div class="qmain"><b>${mx(q.q.length > 150 ? q.q.slice(0, 150) + '…' : q.q)}</b>
-    <div class="muted">${esc(yl(q.year))} · ${esc(sl(q.subject))} · ${esc(q.topic)} · ${typeName[q.type] || q.type}</div></div>
+    <div class="muted">${esc(yl(q.year))} · ${esc(sl(q.subject))} · ${esc(q.topic)} · ${typeName[q.type] || q.type}${q.img ? ' · ' + t('Picture') : ''}</div></div>
     <div class="qact"><button class="btn small secondary" data-a="edit">${t('Edit')}</button> <button class="btn small secondary" data-a="del">${t('Delete')}</button></div></div>`).join('') : `<p class="empty">${t('No questions match.')}</p>`}`;
   const refresh = () => { QB = { q: $('#fq').value.trim(), year: $('#fy').value, subject: $('#fs').value }; qbank(); };
   $('#fq').onchange = refresh; $('#fy').onchange = refresh; $('#fs').onchange = refresh;
@@ -457,7 +476,7 @@ function reportsHtml(list) {
   if (!list.length) return '';
   return `<div class="panel reports"><h2>${t('Reports from families ({n})', { n: list.length })}</h2><p class="muted">${t('Children and parents flag answers they think were marked wrong. Accepting an answer adds it to the question and corrects the result for every child who gave it.')}</p>
   ${list.map(x => { const q = x.question || {}; return `<div class="rep" data-rid="${x.id}"><div class="muted">${esc(x.family || '')}${x.child ? ' · ' + esc(x.child) : ''} · ${when(x.created)} · ${REASON()[x.reason] || ''}</div>
-    <b>${q.q ? mx(q.q.length > 200 ? q.q.slice(0, 200) + '…' : q.q) : t('This question has been removed.')}</b>
+    <b>${q.q ? mx(q.q.length > 200 ? q.q.slice(0, 200) + '…' : q.q) : t('This question has been removed.')}</b>${q.img ? `<img class="qimg" src="/img/${esc(q.img)}" alt="${t('Question picture')}">` : ''}
     <div class="cmp"><div><span class="muted">${t('Answer key')}</span><br>${mx((q.answer || []).join(' | '))}</div><div><span class="muted">${t('Child answered')}</span><br>${x.given != null ? mx(x.given) : `<span class="muted">${t('Handwritten (not stored)')}</span>`}</div></div>
     ${x.note ? `<p class="note">“${esc(x.note)}”</p>` : ''}${x.same > 1 ? `<p class="muted">${t('{n} results have this same answer marked wrong.', { n: x.same })}</p>` : ''}
     <div class="err"></div><div class="acts">${q.q ? `<button class="btn small" data-act="accept">${x.given != null && q.type !== 'written' ? t('Accept this answer') : t('Mark this result correct')}</button> <button class="btn small secondary" data-act="edit">${t('Edit question')}</button> ` : ''}<button class="btn small secondary" data-act="dismiss">${t('Dismiss')}</button></div><div class="editbox"></div></div>`; }).join('')}</div>`;
@@ -534,7 +553,7 @@ async function bookletView(batch) {
   const answerLine = q => `<div class="bans"><b>${t('Answer')}:</b> ${mx((q.answer || []).join(' / ')) || '—'}</div>`;
   const card = q => `<div class="panel bq" data-id="${esc(q.id)}">
     <div>${q.imp.needsFix ? `<span class="tag bad">${t('Incomplete: hidden from students until fixed')}</span> ` : ''}${q.imp.disputed && !q.imp.needsFix ? `<span class="tag bad">${t('Two AI checks disagree: hidden from students until you choose')}</span> ` : q.imp.aiAnswer && q.imp.verified ? `<span class="tag good">${t('AI answer, double-checked')}</span> ` : q.imp.aiAnswer ? `<span class="tag warn">${t('Answer written by AI: check it')}</span> ` : ''}${q.imp.figure ? `<span class="tag warn">${t('Refers to a diagram')}</span> ` : ''}${q.imp.page ? `<span class="tag">${esc(t('Page {n}', { n: q.imp.page }))}</span> ` : ''}<span class="tag">${typeName[q.type] || esc(q.type)}</span></div>
-    <div class="qtext">${mx(q.q)}</div>
+    <div class="qtext">${mx(q.q)}</div>${q.img ? `<img class="qimg" src="/img/${esc(q.img)}" alt="${t('Question picture')}">` : ''}
     ${q.type === 'mc' ? `<ol class="bopts" type="A">${(q.options || []).map(o => `<li class="${(q.answer || []).includes(o) ? 'right' : ''}">${mx(o)}</li>`).join('')}</ol>${(q.options || []).includes((q.answer || [])[0]) ? '' : answerLine(q)}` : answerLine(q)}
     ${q.imp.disputed && !q.imp.needsFix ? `<div class="bans disputed"><b>${t('Second check')}:</b> ${mx(q.imp.disputed)}</div>` : ''}
     ${q.explain ? `<div class="muted"><b>${t('Explanation')}:</b> ${mx(q.explain)}</div>` : ''}

@@ -37,7 +37,7 @@ function getImport(db, batch) {
 }
 
 // Saving an edit means the admin has looked at the question, so it is no longer "AI answer, unchecked" or incomplete.
-const mergeEdit = (existing, next) => { if (!(existing && existing.imp)) return next; const imp = { ...existing.imp, aiAnswer: false, needsFix: false }; delete imp.disputed; return { ...next, imp }; };
+const mergeEdit = (existing, next) => { if (!(existing && existing.imp)) return next; const imp = { ...existing.imp, aiAnswer: false, needsFix: false }; delete imp.disputed; if (next.img) imp.figure = false; /* a picture now shows the diagram */ return { ...next, imp }; };
 
 function markChecked(db, id) {
   const r = db.prepare('SELECT data FROM questions WHERE id=?').get(id); if (!r) return false;

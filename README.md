@@ -16,6 +16,13 @@ First start seeds demo data:
 - Admin (tutor): `admin@uplus.test` / `admin123`
 - New families sign up with the family code (default `UPLUS`, set `SIGNUP_CODE` to change) and get a 7-day free trial.
 
+## Features for families and admins (added 28 Nov)
+- **"Marked wrong?" reports:** after any result a child or parent can flag it. Admins see a queue on the Questions page (with a count on the menu). *Accept this answer* adds it to the question and corrects the result for every child who gave the same answer; handwritten answers are not stored, so accepting fixes just that result.
+- **My mistakes:** questions a child gets wrong collect in a deck on the home screen; each clears after correct answers on two different days.
+- **Second check of AI answers:** when a booklet has no answer key, a second, independent AI pass solves those questions again. Matching answers are marked "double-checked"; disagreements are hidden from students until the admin picks the first or second answer.
+- **Weekly summaries for WeChat:** parents get a *Weekly summary* button per child; admins get *Families → Weekly summaries for WeChat*, one message per child in each family's language, ready to copy.
+- **Pictures in questions:** add a picture in the question form (choose a file, drag it in, or paste a screenshot with Ctrl+V / ⌘+V). Pictures are stored in `IMAGE_DIR` (default: an `images` folder next to the database, so on Render it is on the persistent disk) and are sent to the AI marker with the question. Note: *Download backup* contains the database only, not pictures; Render disk snapshots cover both.
+
 ## Deploying (Render) and capacity
 **Render steps:** push the repo, create a *Blueprint* from `render.yaml` (or a Web Service with the same settings), then enter `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `SIGNUP_CODE` and `ANTHROPIC_API_KEY` when asked. Open the URL and sign in as that admin. In production the app refuses to start without those settings and creates **no demo accounts**.
 - The free Render tier has no persistent disk and sleeps when idle, so data would be lost. Use a paid plan with the disk attached (the blueprint does this). A service with a disk is a single instance and redeploys cause a brief pause.
@@ -45,6 +52,7 @@ Real students pause to think, so 150 non-stop students is far heavier than 150 r
 | `BACKUP_DIR` | nightly SQLite backups (default `./backups`) |
 | `AI_CONCURRENCY` | max simultaneous AI calls (default 6) |
 | `RATE_LIMIT=off` | disables login/signup rate limits (load testing only) |
+| `IMAGE_DIR` | where question pictures are stored (default: `images` next to the database) |
 | `DB_FILE` | SQLite path (default `./uplus.db`) |
 
 ## Answering by hand: photo, writing pad or typing
